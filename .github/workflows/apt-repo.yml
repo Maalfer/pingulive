@@ -1,0 +1,117 @@
+name: APT repository
+
+on:
+  workflow_run:
+    workflows: ["Linux CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+  pages: write
+
+jobs:
+  publish:
+    name: Publish Debian package to APT repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
+
+    steps:
+      - name: Resolve Linux CI run
+        id: linux_run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_run" ]; then
+            echo "id=${{ github.event.workflow_run.id }}" >> "$GITHUB_OUTPUT"
+          else
+            id=$(gh run list --repo "${{ github.repository }}" \
+              --workflow linux.yml --branch main --status success --limit 1 \
+              --json databaseId --jq '.[0].databaseId')
+            echo "id=$id" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download Debian package artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p deb
+          cd deb
+          gh run download "${{ steps.linux_run.outputs.id }}" \
+            --repo "${{ github.repository }}" \
+            -n pingulive-deb-ubuntu-24.04 -D .
+
+      - name: Normalize package filename
+        run: |
+          deb_file=$(find deb -name '*.deb' | head -n 1)
+          test -n "$deb_file"
+          pkg=$(dpkg-deb -f "$deb_file" Package)
+          ver=$(dpkg-deb -f "$deb_file" Version)
+          arch=$(dpkg-deb -f "$deb_file" Architecture)
+          mv "$deb_file" "deb/${pkg}_${ver}_${arch}.deb"
+          echo "Package: ${pkg}_${ver}_${arch}"
+
+      - name: Install reprepro and gnupg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends reprepro gnupg
+
+      - name: Import release signing key
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+        run: |
+          echo "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
+
+      - name: Check out gh-pages branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git init repo
+          cd repo
+          git remote add origin \
+            "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git fetch --depth 1 origin gh-pages; then
+            git checkout -b gh-pages FETCH_HEAD
+          else
+            git checkout --orphan gh-pages
+          fi
+
+      - name: Publish package with reprepro
+        working-directory: repo
+        env:
+          APT_GPG_KEY_ID: ${{ secrets.APT_GPG_KEY_ID }}
+        run: |
+          mkdir -p conf
+          cat > conf/distributions <<EOF
+          Origin: Pingulive
+          Label: Pingulive
+          Suite: stable
+          Codename: stable
+          Architectures: amd64
+          Components: main
+          SignWith: ${APT_GPG_KEY_ID}
+          Description: Pingulive Studio APT repository
+          EOF
+          pkg=$(dpkg-deb -f ../deb/*.deb Package)
+          reprepro remove stable "$pkg" || true
+          reprepro -S utils includedeb stable ../deb/*.deb
+          reprepro export
+          git add -A
+          git commit -m "Update APT repository" || echo "No changes to commit"
+          git push origin gh-pages
+
+      - name: Enable GitHub Pages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api repos/${{ github.repository }}/pages \
+            -X POST \
+            -f "source[branch]=gh-pages" \
+            -f "source[path]=/" || true

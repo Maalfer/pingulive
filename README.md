@@ -73,6 +73,50 @@ El bundle se genera en `src-tauri/target/release/bundle/`.
 
 El workflow `.github/workflows/linux.yml` ejecuta las pruebas Rust y las pruebas de grabación CPU/escenas con FFmpeg en Ubuntu 24.04; después genera el paquete `.deb`. Se ejecuta en cada `push`, pull request o manualmente desde la pestaña **Actions**. El paquete se descarga como artefacto `pingulive-deb-ubuntu-24.04` de la ejecución.
 
+### Instalación en Ubuntu/Debian (repositorio APT)
+
+Pingulive Studio se distribuye mediante un **repositorio APT propio** (GitHub Pages), firmado con GPG y actualizado automáticamente cada vez que se publica un nuevo build de Linux. Una vez añadido, `apt upgrade` mantiene la app siempre actualizada.
+
+**1. Descargar e importar la clave pública del repositorio:**
+
+```bash
+sudo install -d /etc/apt/keyrings
+curl -fsSL https://raw.githubusercontent.com/Maalfer/pingulive/main/pingulive-archive-key.asc \
+  | sudo gpg --dearmor -o /etc/apt/keyrings/pingulive.gpg
+```
+
+**2. Añadir la fuente del repositorio:**
+
+```bash
+echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/pingulive.gpg] https://maalfer.github.io/pingulive stable main" \
+  | sudo tee /etc/apt/sources.list.d/pingulive.list
+```
+
+**3. Instalar la app:**
+
+```bash
+sudo apt update
+sudo apt install pingulive-studio
+```
+
+A partir de ahí, para actualizar solo hay que ejecutar:
+
+```bash
+sudo apt update && sudo apt upgrade pingulive-studio
+```
+
+> **Nota:** el repositorio APT está disponible solo para **amd64** (paquetes compilados en Ubuntu 24.04). Para Windows y macOS, descarga el instalador desde los artifacts de los workflows **Windows CI** y **macOS CI** en la pestaña **Actions**.
+
+### Instalación manual del `.deb`
+
+Si prefieres no usar el repositorio, descarga el artefacto `pingulive-deb-ubuntu-24.04` del workflow **Linux CI** y ejecuta:
+
+```bash
+sudo apt install ./Pingulive\ Studio_*.deb
+# o
+sudo dpkg -i Pingulive\ Studio_*.deb && sudo apt -f install
+```
+
 ## Configuración
 
 La app lee/guarda `config.toml` (en el directorio de trabajo al ejecutar la app). También puedes copiar el ejemplo:
@@ -82,6 +126,12 @@ cp config.example.toml config.toml
 ```
 
 El bitrate de los directos y el de las grabaciones locales se configuran por separado. Las grabaciones usan `12000k` por defecto para mejorar el detalle a 1080p; un bitrate mayor aumenta el tamaño de los archivos.
+
+### Conectar agentes de IA (MCP)
+
+En **Ajustes → Agentes IA** puedes activar el endpoint **MCP Streamable HTTP** para conectar agentes locales, sin depender de un proveedor o modelo concreto. La API está desactivada por defecto y solo escucha en `127.0.0.1`. La pantalla muestra el endpoint y permite copiar el encabezado `Authorization: Bearer <token>` necesario para el cliente MCP.
+
+El servidor ofrece herramientas para consultar estado, escenas, fuentes, dispositivos y vista previa, además de gestionar configuración, grabación, captura y directos. Iniciar/detener un directo y eliminar escenas o fuentes requieren confirmación en Pingulive. El token se guarda junto a la configuración con permisos privados en sistemas Unix; renuévalo desde Ajustes para invalidar el anterior.
 
 ### Plataformas
 
