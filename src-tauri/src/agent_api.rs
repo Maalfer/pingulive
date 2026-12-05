@@ -251,7 +251,7 @@ async fn handle_mcp(
         );
     };
 
-    let Some(id) = request.get("id").cloned() else {
+    let Some(id) = request.get("id").filter(|id| !id.is_null()).cloned() else {
         if method.starts_with("notifications/") {
             return StatusCode::ACCEPTED.into_response();
         }
@@ -311,7 +311,7 @@ fn initialize_result(params: &Value) -> Value {
         .and_then(Value::as_str)
         .unwrap_or("2025-03-26");
     let protocol_version = match requested {
-        "2024-11-05" | "2025-03-26" | "2025-06-18" => requested,
+        "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25" => requested,
         _ => "2025-03-26",
     };
     json!({
@@ -333,6 +333,9 @@ async fn call_tool(state: &AgentApiState, params: &Value) -> Result<Value, Strin
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
+    if !arguments.is_object() {
+        return Err("Los argumentos de la herramienta deben ser un objeto JSON.".to_string());
+    }
     let tool = tool_specs()
         .into_iter()
         .find(|tool| tool.name == name)
@@ -525,7 +528,7 @@ fn tool_specs() -> Vec<ToolSpec> {
         confirmed_tool("pingulive_start_stream", "start_stream", "Iniciar el directo hacia las plataformas configuradas.", empty.clone(), "El agente quiere iniciar un directo. El contenido se emitirá públicamente."),
         confirmed_tool("pingulive_stop_stream", "stop_stream", "Detener el directo activo.", empty.clone(), "El agente quiere detener el directo activo."),
         tool("pingulive_start_recording", "start_recording", "Iniciar una grabación local.", empty.clone()),
-        tool("pingulive_stop_recording", "stop_recording", "Finalizar la grabación local activa.", empty.clone()),
+        confirmed_tool("pingulive_stop_recording", "stop_recording", "Finalizar la grabación local activa.", empty.clone(), "El agente quiere detener la grabación local activa."),
         read_tool("pingulive_get_recording_status", "get_recording_status", "Consultar el estado de grabación.", empty.clone()),
         tool("pingulive_open_recordings_folder", "open_recordings_folder", "Abrir la carpeta de grabaciones.", empty.clone()),
         tool("pingulive_choose_recordings_folder", "choose_recordings_folder", "Abrir el selector del sistema para elegir la carpeta de grabaciones.", empty.clone()),
@@ -663,6 +666,7 @@ mod tests {
         for expected in [
             "pingulive_start_stream",
             "pingulive_stop_stream",
+            "pingulive_stop_recording",
             "pingulive_remove_scene",
             "pingulive_remove_source",
         ] {

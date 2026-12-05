@@ -14,6 +14,8 @@ use tokio::sync::{oneshot, Mutex};
 pub enum GpuEncoder {
     Nvenc,
     Vaapi(PathBuf),
+    /// VideoToolbox de Apple: GPU de todos los Mac (Intel y Apple Silicon, M1→M5).
+    VideoToolbox,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -66,6 +68,10 @@ pub async fn gpu_capability(ffmpeg_path: &str) -> GpuCapability {
         Ok(GpuEncoder::Vaapi(dev)) => GpuCapability {
             available: true,
             label: format!("VAAPI ({})", dev.display()),
+        },
+        Ok(GpuEncoder::VideoToolbox) => GpuCapability {
+            available: true,
+            label: "VideoToolbox (Apple)".to_string(),
         },
         Err(err) => GpuCapability {
             available: false,
@@ -173,8 +179,37 @@ pub fn detect_gpu_encoder(ffmpeg_path: &str) -> Result<GpuEncoder> {
         }
     }
 
+    if encoders.contains("h264_videotoolbox") {
+        let result = std::process::Command::new(ffmpeg_path)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x240:rate=1",
+                "-frames:v",
+                "1",
+                "-c:v",
+                "h264_videotoolbox",
+                "-f",
+                "null",
+                "-",
+            ])
+            .output();
+        match result {
+            Ok(result) if result.status.success() => return Ok(GpuEncoder::VideoToolbox),
+            Ok(result) => failures.push(format!(
+                "VideoToolbox: {}",
+                String::from_utf8_lossy(&result.stderr).trim()
+            )),
+            Err(error) => failures.push(format!("VideoToolbox: {error}")),
+        }
+    }
+
     let detail = if failures.is_empty() {
-        "FFmpeg no anuncia codificadores H.264 VAAPI ni NVENC.".to_string()
+        "FFmpeg no anuncia codificadores H.264 VAAPI, NVENC ni VideoToolbox.".to_string()
     } else {
         failures.join(" | ")
     };
@@ -328,6 +363,18 @@ pub async fn configure_pipeline(
                     "p4",
                     "-tune",
                     tune,
+                    "-pix_fmt",
+                    "yuv420p",
+                ]);
+            }
+            Some(GpuEncoder::VideoToolbox) => {
+                // allow_sw: si el frame no puede ir por GPU (p.ej. VMs),
+                // VideoToolbox cae a software en vez de fallar.
+                cmd.args([
+                    "-c:v",
+                    "h264_videotoolbox",
+                    "-allow_sw",
+                    "1",
                     "-pix_fmt",
                     "yuv420p",
                 ]);

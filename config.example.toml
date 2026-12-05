@@ -21,7 +21,7 @@ video_bitrate = "4500k"
 # Bitrate independiente para grabaciones locales.
 recording_video_bitrate = "12000k"
 audio_bitrate = "160k"
-resolution = "1280x720"
+resolution = "1920x1080"
 fps = 30
 # Presets x264: ultrafast, superfast, veryfast, faster, fast, medium, slow
 preset = "veryfast"

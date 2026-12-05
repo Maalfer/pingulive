@@ -462,7 +462,7 @@ fn default_audio_bitrate() -> String {
     "160k".to_string()
 }
 fn default_resolution() -> String {
-    "1280x720".to_string()
+    "1920x1080".to_string()
 }
 fn default_fps() -> u32 {
     30
@@ -508,7 +508,7 @@ impl EncodingConfig {
                 }
             }
         }
-        (1280, 720)
+        (1920, 1080)
     }
 
     pub fn clamped_fps(&self) -> u32 {
@@ -966,10 +966,11 @@ mod tests {
     #[test]
     fn parses_even_resolution_with_fallback() {
         let mut enc = EncodingConfig::default();
+        assert_eq!(enc.parsed_resolution(), (1920, 1080));
         enc.resolution = "1921x1081".to_string();
         assert_eq!(enc.parsed_resolution(), (1920, 1080));
         enc.resolution = "invalid".to_string();
-        assert_eq!(enc.parsed_resolution(), (1280, 720));
+        assert_eq!(enc.parsed_resolution(), (1920, 1080));
     }
 
     #[test]

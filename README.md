@@ -39,4 +39,6 @@ cargo tauri dev      # desarrollo
 cargo tauri build    # genera el bundle en target/release/bundle/
 ```
 
-La configuración se guarda en `config.toml` (ver `config.example.toml`): resolución, FPS, bitrates de directo y grabación, carpeta de grabaciones, claves RTMP por plataforma y ajustes del agent API.
+La configuración se guarda en `config.toml` (ver `config.example.toml`): resolución, FPS, bitrates de directo y grabación, carpeta de grabaciones, claves RTMP por plataforma y ajustes del agent API. La resolución inicial es `1920x1080`.
+
+El frontend se divide entre `ui/app.js` (estado y controles comunes) y `ui/modules/` (configuración/audio, escenas/fuentes, vista previa, menús, eventos y distribución). Los scripts clásicos se cargan en orden desde `ui/index.html`.

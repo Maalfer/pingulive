@@ -198,6 +198,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scene_recording_uses_full_hd_raw_frame_size_by_default() {
+        let mut config = AppConfig::default();
+        config.input.kind = "scene".to_string();
+        let output = std::env::temp_dir().join("pingulive-resolution-test.mp4");
+
+        let (cmd, needs_stdin) = build_recording_command(&config, &output).await.unwrap();
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let size_index = args.iter().position(|arg| arg == "-s").unwrap();
+
+        assert!(needs_stdin);
+        assert_eq!(args[size_index + 1], "1920x1080");
+    }
+
+    #[tokio::test]
     #[ignore = "requires ffmpeg in PATH"]
     async fn recording_creates_mp4_and_finalizes_when_stopped() {
         let mut config = AppConfig::default();

@@ -2,6 +2,8 @@
 pub(crate) mod ffmpeg;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod sck;
 
 use anyhow::Result;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -57,8 +59,9 @@ impl Default for CaptureRequest {
 enum Backend {
     #[cfg(target_os = "linux")]
     Portal(linux::PortalCapture),
+    /// Captura en hilo propio: ffmpeg (Win/macOS pantalla) o ScreenCaptureKit (macOS ventana).
     #[cfg(any(target_os = "windows", target_os = "macos"))]
-    Ffmpeg {
+    Worker {
         cancelled: Arc<AtomicBool>,
         _worker: JoinHandle<()>,
     },
@@ -75,7 +78,7 @@ impl CaptureHandle {
             #[cfg(target_os = "linux")]
             Backend::Portal(p) => p.cancel(),
             #[cfg(any(target_os = "windows", target_os = "macos"))]
-            Backend::Ffmpeg { cancelled, .. } => cancelled.store(true, Ordering::Release),
+            Backend::Worker { cancelled, .. } => cancelled.store(true, Ordering::Release),
         }
     }
 
@@ -84,7 +87,7 @@ impl CaptureHandle {
             #[cfg(target_os = "linux")]
             Backend::Portal(p) => p.close().await,
             #[cfg(any(target_os = "windows", target_os = "macos"))]
-            Backend::Ffmpeg { .. } => Ok(()),
+            Backend::Worker { .. } => Ok(()),
         }
     }
 }
@@ -122,8 +125,48 @@ pub async fn start_capture(
 
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
+        // En macOS las ventanas individuales van por ScreenCaptureKit;
+        // ffmpeg/avfoundation solo cubre la captura de pantalla completa.
+        #[cfg(target_os = "macos")]
+        {
+            if kind == CaptureKind::Window {
+                return start_sck_capture(req, fps_limit, on_frame, on_ended);
+            }
+        }
         start_ffmpeg_capture(req, kind, fps_limit, on_frame, on_ended)
     }
+}
+
+/// Arranca la captura de una ventana de macOS con ScreenCaptureKit.
+/// `window_title` transporta el CGWindowID elegido en el selector.
+#[cfg(target_os = "macos")]
+fn start_sck_capture(
+    req: CaptureRequest,
+    fps_limit: Arc<AtomicU32>,
+    on_frame: FrameCallback,
+    on_ended: EndedCallback,
+) -> Result<CaptureHandle> {
+    let raw = req
+        .window_title
+        .as_deref()
+        .or(req.device.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("Selecciona primero una ventana para capturar en macOS"))?;
+    let window_id: u32 = raw
+        .parse()
+        .map_err(|_| anyhow!("ID de ventana de macOS no válido: '{raw}'"))?;
+
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let fps = fps_limit.load(Ordering::Relaxed).clamp(1, 60);
+    let worker = sck::start(window_id, fps, on_frame, on_ended, Arc::clone(&cancelled));
+    Ok(CaptureHandle {
+        restore_token: None,
+        backend: Backend::Worker {
+            cancelled,
+            _worker: worker,
+        },
+    })
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -156,7 +199,7 @@ fn start_ffmpeg_capture(
     );
     Ok(CaptureHandle {
         restore_token: None,
-        backend: Backend::Ffmpeg {
+        backend: Backend::Worker {
             cancelled,
             _worker: worker,
         },
@@ -251,7 +294,7 @@ fn build_capture_args(
             Ok((args, ow, oh))
         }
         CaptureKind::Window => Err(anyhow!(
-            "La captura de ventanas individuales no está soportada en macOS con FFmpeg; usa captura de pantalla"
+            "La captura de ventanas individuales en macOS usa ScreenCaptureKit, no FFmpeg"
         )),
     }
 }
@@ -293,7 +336,25 @@ pub fn window_picker_info() -> WindowPickerInfo {
             windows: Vec::new(),
         };
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        let windows = sck::list_windows()
+            .into_iter()
+            .map(|w| WindowEntry {
+                id: w.id.to_string(),
+                title: if w.owner.is_empty() {
+                    w.title
+                } else {
+                    format!("{} — {}", w.owner, w.title)
+                },
+            })
+            .collect();
+        return WindowPickerInfo {
+            mode: "list".to_string(),
+            windows,
+        };
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         WindowPickerInfo {
             mode: "unsupported".to_string(),

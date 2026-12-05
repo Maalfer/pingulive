@@ -57,7 +57,7 @@
                 <canvas id="previewWorkspaceCanvas" class="preview-workspace-canvas"></canvas>
                 <canvas id="previewCanvas" class="preview-output-canvas"></canvas>
                 <div id="previewOutputFrame" class="preview-output-frame">
-                  <span id="previewOutputLabel" class="preview-output-label">Salida · 1280x720</span>
+                  <span id="previewOutputLabel" class="preview-output-label">Salida · 1920x1080</span>
                 </div>
                 <div class="gizmo-layer" id="gizmoLayer"></div>
                 <div class="preview-overlay" id="previewOverlay">Sin señal de captura</div>
@@ -210,7 +210,7 @@
       </div>
       <div class="footer-right">
         <span id="gpuBadge" class="badge">GPU: comprobando…</span>
-        <span id="encBadge" class="badge">1280x720 · 30 FPS</span>
+        <span id="encBadge" class="badge">1920x1080 · 30 FPS</span>
         <span id="footerRecState"></span>
         <span id="footerState" class="footer-state idle" role="status" aria-live="polite">● OFFLINE</span>
         <span id="footerDuration">00:00:00</span>
@@ -519,5 +519,11 @@
 
   <div id="contextMenu" class="context-menu" role="menu" aria-label="Acciones" aria-hidden="true"></div>
   <script src="app.js"></script>
+  <script src="modules/config-audio.js"></script>
+  <script src="modules/scenes-sources.js"></script>
+  <script src="modules/preview.js"></script>
+  <script src="modules/menus-modals.js"></script>
+  <script src="modules/events.js"></script>
+  <script src="modules/layout.js"></script>
 </body>
 </html>
