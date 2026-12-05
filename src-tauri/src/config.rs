@@ -246,6 +246,12 @@ pub struct AppConfig {
     /// Carpeta donde se guardan las grabaciones. Vacía usa Vídeos/Pingulive.
     #[serde(default)]
     pub recordings_dir: String,
+
+    #[serde(default)]
+    pub agent_api_enabled: bool,
+
+    #[serde(default)]
+    pub agent_api_token: String,
 }
 
 fn default_server_host() -> String {
@@ -328,8 +334,30 @@ impl Default for AppConfig {
             transition: TransitionKind::default(),
             transition_duration_ms: default_transition_ms(),
             recordings_dir: String::new(),
+            agent_api_enabled: false,
+            agent_api_token: String::new(),
         }
     }
+}
+
+#[cfg(unix)]
+fn write_config_file(path: &Path, content: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(content.as_bytes())
+}
+
+#[cfg(not(unix))]
+fn write_config_file(path: &Path, content: &str) -> std::io::Result<()> {
+    std::fs::write(path, content)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -553,11 +581,13 @@ impl AppConfig {
             }
         }
         let tmp_path = path.with_extension("toml.tmp");
-        if std::fs::write(&tmp_path, &content).is_ok() && std::fs::rename(&tmp_path, path).is_ok() {
+        if write_config_file(&tmp_path, &content).is_ok()
+            && std::fs::rename(&tmp_path, path).is_ok()
+        {
             return Ok(());
         }
         let _ = std::fs::remove_file(&tmp_path);
-        std::fs::write(path, content)
+        write_config_file(path, &content)
             .with_context(|| format!("No se pudo escribir la configuración: {}", path.display()))?;
         Ok(())
     }
@@ -882,6 +912,36 @@ mod tests {
         assert_eq!(loaded.encoding.recording_encoder, RecordingEncoder::Gpu);
         assert_eq!(loaded.encoding.recording_video_bitrate, "14000k");
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn agent_api_settings_persist_and_config_file_is_private() {
+        let mut config = AppConfig::default();
+        config.agent_api_enabled = true;
+        config.agent_api_token = "test-agent-token".to_string();
+        let path = std::env::temp_dir().join(format!("pingulive-agent-config-{}.toml", now_ms()));
+
+        config.save(&path).unwrap();
+        let loaded = AppConfig::load(&path).unwrap();
+
+        assert!(loaded.agent_api_enabled);
+        assert_eq!(loaded.agent_api_token, "test-agent-token");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn older_configurations_keep_the_agent_api_disabled() {
+        let config: AppConfig = toml::from_str("").unwrap();
+        assert!(!config.agent_api_enabled);
+        assert!(config.agent_api_token.is_empty());
     }
 
     #[test]

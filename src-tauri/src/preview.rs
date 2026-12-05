@@ -1,3 +1,4 @@
+use crate::agent_api::{self, AgentApiState};
 use crate::compositor::Compositor;
 use anyhow::{Context, Result};
 use axum::body::Body;
@@ -23,6 +24,7 @@ pub fn bind_preview_listener(preferred_port: u16) -> Result<(std::net::TcpListen
 
 pub async fn serve_preview(
     compositor: Compositor,
+    agent_api_state: AgentApiState,
     std_listener: std::net::TcpListener,
 ) -> Result<()> {
     let listener = tokio::net::TcpListener::from_std(std_listener)?;
@@ -32,7 +34,8 @@ pub async fn serve_preview(
         .route("/preview.jpg", get(preview_jpg))
         .route("/workspace.jpg", get(workspace_jpg))
         .route("/preview.b64", get(preview_b64))
-        .with_state(compositor);
+        .with_state(compositor)
+        .merge(agent_api::router(agent_api_state));
 
     tracing::info!("Preview de escena en http://127.0.0.1:{port}/preview");
     axum::serve(listener, app).await?;

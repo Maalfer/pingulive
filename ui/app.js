@@ -44,6 +44,51 @@ async function invokeCmd(cmd, args = {}) {
   return await tauriInvoke(cmd, args);
 }
 
+async function setupAgentBridge() {
+  const listen = window.__TAURI__?.event?.listen;
+  if (!hasTauri) return;
+  if (typeof listen !== 'function') {
+    throw new Error('El sistema de eventos de Tauri no está disponible.');
+  }
+
+  await listen('pingulive-agent-invoke', async ({ payload }) => {
+    let result = null;
+    let error = null;
+    try {
+      result = await invokeCmd(payload.command, payload.arguments || {});
+    } catch (invokeError) {
+      error = String(invokeError?.message || invokeError);
+    }
+
+    try {
+      await invokeCmd('complete_agent_invocation', {
+        id: payload.id,
+        result,
+        error,
+      });
+    } catch (completionError) {
+      console.error('No se pudo devolver el resultado al agente:', completionError);
+    }
+  });
+
+  await listen('pingulive-agent-confirmation', async ({ payload }) => {
+    const approved = window.confirm(
+      `Pingulive · Confirmación del agente\n\n${payload.description}\n\n¿Permitir esta acción?`
+    );
+    try {
+      await invokeCmd('resolve_agent_confirmation', { id: payload.id, approved });
+    } catch (error) {
+      console.error('No se pudo resolver la confirmación del agente:', error);
+    }
+  });
+}
+
+if (hasTauri) {
+  void setupAgentBridge().catch((error) => {
+    console.error('No se pudo iniciar el puente para agentes:', error);
+  });
+}
+
 function escapeHtml(s) {
   return String(s)
     .replaceAll('&', '&amp;')
@@ -1872,6 +1917,33 @@ function activateSettingsTab(name) {
   document.querySelectorAll('#settingsModal .settings-page').forEach((p) => {
     p.classList.toggle('active', p.id === 'tab-' + name);
   });
+  if (name === 'agents') void loadAgentApiInfo();
+}
+
+function renderAgentApiInfo(info) {
+  $('agentApiEnabled').checked = info.enabled;
+  $('agentApiEndpoint').value = info.endpoint;
+  $('agentApiToken').value = info.token;
+  $('btnCopyAgentConnection').disabled = !info.enabled || !info.token;
+  $('btnRotateAgentToken').disabled = !info.enabled;
+  const status = $('agentApiStatus');
+  status.classList.toggle('active', info.enabled);
+  status.classList.remove('error');
+  status.textContent = info.enabled
+    ? 'API activa solo en este equipo. Usa MCP Streamable HTTP y envía el token como Authorization: Bearer.'
+    : 'La API está desactivada. Al activarla se generará un token.';
+}
+
+async function loadAgentApiInfo() {
+  const status = $('agentApiStatus');
+  status.classList.remove('error');
+  status.textContent = 'Cargando conexión…';
+  try {
+    renderAgentApiInfo(await invokeCmd('get_agent_api_info'));
+  } catch (error) {
+    status.classList.add('error');
+    status.textContent = 'No se pudo consultar la API: ' + (error?.message || String(error));
+  }
 }
 
 function openSettings() {
@@ -1982,6 +2054,50 @@ $('btnCancelSettings').onclick = closeSettings;
 document.querySelectorAll('#settingsModal .settings-tab').forEach((b) => {
   b.addEventListener('click', () => activateSettingsTab(b.dataset.tab));
 });
+$('agentApiEnabled').addEventListener('change', async (event) => {
+  const checkbox = event.currentTarget;
+  const requestedValue = checkbox.checked;
+  checkbox.disabled = true;
+  $('agentApiStatus').textContent = 'Actualizando API…';
+  try {
+    renderAgentApiInfo(await invokeCmd('set_agent_api_enabled', { enabled: requestedValue }));
+  } catch (error) {
+    checkbox.checked = !requestedValue;
+    $('agentApiStatus').classList.add('error');
+    $('agentApiStatus').textContent = 'No se pudo cambiar la API: ' + (error?.message || String(error));
+  } finally {
+    checkbox.disabled = false;
+  }
+});
+$('btnCopyAgentConnection').onclick = async () => {
+  const endpoint = $('agentApiEndpoint').value;
+  const token = $('agentApiToken').value;
+  try {
+    await navigator.clipboard.writeText(
+      `MCP endpoint: ${endpoint}\nAuthorization: Bearer ${token}`
+    );
+    $('agentApiStatus').classList.remove('error');
+    $('agentApiStatus').textContent = 'Datos de conexión copiados.';
+  } catch (error) {
+    $('agentApiStatus').classList.add('error');
+    $('agentApiStatus').textContent = 'No se pudo copiar: ' + (error?.message || String(error));
+  }
+};
+$('btnRotateAgentToken').onclick = async () => {
+  if (!window.confirm('Renovar el token desconectará los agentes que usan el token actual. ¿Continuar?')) {
+    return;
+  }
+  const button = $('btnRotateAgentToken');
+  button.disabled = true;
+  try {
+    renderAgentApiInfo(await invokeCmd('rotate_agent_api_token'));
+  } catch (error) {
+    $('agentApiStatus').classList.add('error');
+    $('agentApiStatus').textContent = 'No se pudo renovar el token: ' + (error?.message || String(error));
+  } finally {
+    button.disabled = false;
+  }
+};
 $('encResSelect')?.addEventListener('change', () => {
   const wrap = $('encResCustomWrap');
   if (wrap) wrap.style.display = $('encResSelect').value === '__custom' ? '' : 'none';

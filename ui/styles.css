@@ -812,6 +812,22 @@ select option { background: var(--panel2); color: var(--text); }
 .settings-page { display: none; }
 .settings-page.active { display: block; }
 .settings-footer { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); }
+.agent-api-description { max-width: 720px; line-height: 1.5; }
+.agent-api-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0;
+  color: var(--text);
+  font-size: 12px;
+}
+.agent-api-toggle input { width: 16px; height: 16px; accent-color: var(--accent); }
+.agent-api-fields { margin-top: 10px; }
+.agent-api-actions { margin-top: 2px; }
+.agent-api-status { min-height: 16px; margin: 10px 0 4px; }
+.agent-api-status.active { color: #62d6ab; }
+.agent-api-status.error { color: #ff9d9d; }
+.agent-api-security { max-width: 720px; font-size: 11px; line-height: 1.5; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .field { margin-bottom: 8px; }
 .section-title {

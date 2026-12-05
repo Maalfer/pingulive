@@ -232,6 +232,7 @@
         <button type="button" class="settings-tab" data-tab="recording" role="tab" aria-selected="false">Grabación</button>
         <button type="button" class="settings-tab" data-tab="stream" role="tab" aria-selected="false">Directo</button>
         <button type="button" class="settings-tab" data-tab="advanced" role="tab" aria-selected="false">Avanzado</button>
+        <button type="button" class="settings-tab" data-tab="agents" role="tab" aria-selected="false">Agentes IA</button>
       </nav>
       <div class="settings-body">
         <div class="settings-page active" id="tab-general" role="tabpanel">
@@ -354,6 +355,37 @@
             <div class="field"><label for="encFfmpeg">Ruta del ejecutable ffmpeg</label><input id="encFfmpeg" /></div>
           </div>
           <p class="muted" style="font-size:11px;">Déjalo como «ffmpeg» si está en el PATH del sistema.</p>
+        </div>
+
+        <div class="settings-page" id="tab-agents" role="tabpanel">
+          <div class="section-title">Conexión MCP para agentes</div>
+          <p class="muted agent-api-description">
+            Conecta agentes locales de cualquier modelo mediante MCP Streamable HTTP. Podrán consultar y controlar Pingulive; la API solo escucha en este equipo.
+          </p>
+          <label class="agent-api-toggle">
+            <input id="agentApiEnabled" type="checkbox" />
+            Permitir conexiones de agentes
+          </label>
+          <div class="form-grid agent-api-fields">
+            <div class="field">
+              <label for="agentApiEndpoint">Endpoint MCP</label>
+              <input id="agentApiEndpoint" type="text" readonly />
+            </div>
+            <div class="field">
+              <label for="agentApiToken">Token de acceso</label>
+              <input id="agentApiToken" type="password" readonly autocomplete="off" />
+            </div>
+          </div>
+          <div class="controls agent-api-actions">
+            <button class="btn small" id="btnCopyAgentConnection" type="button">Copiar datos de conexión</button>
+            <button class="btn small" id="btnRotateAgentToken" type="button">Renovar token</button>
+          </div>
+          <p id="agentApiStatus" class="muted agent-api-status" role="status" aria-live="polite">
+            La API está desactivada.
+          </p>
+          <p class="muted agent-api-security">
+            El token se guarda en la configuración privada de Pingulive. No compartas el token: permite controlar la aplicación.
+          </p>
         </div>
 
         <div class="controls settings-footer">

@@ -1,5 +1,5 @@
-mod audio;
 mod agent_api;
+mod audio;
 mod browser_source;
 mod compositor;
 mod config;
@@ -7,9 +7,9 @@ mod ffmpeg_proc;
 mod preview;
 mod recording;
 mod stream;
-mod window_capture;
 #[cfg(target_os = "windows")]
 mod wasapi_loopback;
+mod window_capture;
 
 use audio::{AudioLevelsSnapshot, AudioMeterManager};
 use compositor::{CameraDevice, CaptureTarget, Compositor};
@@ -19,8 +19,8 @@ use config::{
 };
 use ffmpeg_proc::{gpu_capability, GpuCapability};
 use recording::{RecordingManager, RecordingSnapshot};
-use serde_json::Value;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 use stream::{platform_statuses, PlatformStatus, StreamManager, StreamSnapshot};
@@ -1127,7 +1127,8 @@ async fn set_agent_api_enabled(
         cfg.agent_api_token = agent_api::generate_token()?;
     }
     cfg.agent_api_enabled = enabled;
-    cfg.save(&state.config_path).map_err(|error| error.to_string())?;
+    cfg.save(&state.config_path)
+        .map_err(|error| error.to_string())?;
     Ok(agent_api_info(
         cfg.agent_api_enabled,
         format!("http://127.0.0.1:{}/mcp", state.preview_port),
@@ -1142,7 +1143,8 @@ async fn rotate_agent_api_token(state: State<'_, AppState>) -> Result<AgentApiIn
         return Err("Activa primero la API MCP para cambiar su token.".to_string());
     }
     cfg.agent_api_token = agent_api::generate_token()?;
-    cfg.save(&state.config_path).map_err(|error| error.to_string())?;
+    cfg.save(&state.config_path)
+        .map_err(|error| error.to_string())?;
     Ok(agent_api_info(
         true,
         format!("http://127.0.0.1:{}/mcp", state.preview_port),
