@@ -17,6 +17,25 @@ sudo apt update && sudo apt install pingulive-studio
 
 Actualizar después: `sudo apt update && sudo apt upgrade pingulive-studio`
 
+### Linux (Flatpak)
+
+Requisitos: `flatpak` y `flatpak-builder`.
+
+```bash
+# Instalar runtime/SDK de GNOME y extensión de Rust (solo la primera vez)
+flatpak install flathub org.gnome.Platform//48 org.gnome.Sdk//48 \
+  org.freedesktop.Sdk.Extension.rust-stable//24.08 \
+  org.freedesktop.Platform.ffmpeg-full//24.08
+
+# Construir e instalar
+flatpak-builder --user --install --force-clean build-dir flatpak/com.pingulive.Studio.yml
+
+# Ejecutar
+flatpak run com.pingulive.Studio
+```
+
+> Nota: el manifest usa acceso a red durante la compilación para descargar dependencias de Cargo (`cargo fetch`). Para distribución en Flathub haría falta generar las fuentes offline con `flatpak-cargo-generator`.
+
 ### macOS (Homebrew)
 
 ```bash

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Pingulive Studio
+Comment=Multistreaming studio for Twitch, YouTube and X
+Exec=pingulive
+Icon=com.pingulive.Studio
+Terminal=false
+Categories=AudioVideo;Video;Recorder;
+Keywords=streaming;rtmp;twitch;youtube;obs;recording;
+StartupWMClass=Pingulive Studio

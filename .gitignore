@@ -6,3 +6,10 @@ src-tauri/gen/
 node_modules/
 dist/
 .devin/config.local.json
+
+# Flatpak
+.flatpak-builder/
+build-dir/
+flatpak/build/
+flatpak/.flatpak-builder/
+*.flatpak

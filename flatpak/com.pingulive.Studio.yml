@@ -1,0 +1,57 @@
+app-id: com.pingulive.Studio
+runtime: org.gnome.Platform
+runtime-version: '48'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: pingulive
+
+add-extensions:
+  org.freedesktop.Platform.ffmpeg-full:
+    version: '24.08'
+    directory: lib/ffmpeg
+    add-ld-path: .
+
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=all
+  - --socket=pulseaudio
+  - --share=network
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --filesystem=xdg-videos
+  - --filesystem=xdg-pictures
+  - --filesystem=xdg-download
+  - --filesystem=home
+  # Screen capture / portals (PipeWire screencast via xdg-desktop-portal)
+  - --talk-name=org.freedesktop.portal.ScreenCast
+  - --talk-name=org.freedesktop.portal.Screenshot
+  - --talk-name=org.freedesktop.portal.FileChooser
+  - --env=PATH=/app/bin:/usr/bin:/app/lib/ffmpeg
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/pingulive/cargo
+    CARGO_NET_OFFLINE: 'false'
+
+modules:
+  - name: pingulive
+    buildsystem: simple
+    build-options:
+      build-args:
+        - --share=network
+    build-commands:
+      - cargo fetch --manifest-path src-tauri/Cargo.toml
+      - cargo build --release --manifest-path src-tauri/Cargo.toml
+      - install -Dm755 src-tauri/target/release/pingulive /app/bin/pingulive
+      - install -Dm644 flatpak/com.pingulive.Studio.desktop /app/share/applications/com.pingulive.Studio.desktop
+      - install -Dm644 flatpak/com.pingulive.Studio.metainfo.xml /app/share/metainfo/com.pingulive.Studio.metainfo.xml
+      - install -Dm644 src-tauri/icons/128x128.png /app/share/icons/hicolor/128x128/apps/com.pingulive.Studio.png
+      - install -Dm644 src-tauri/icons/32x32.png /app/share/icons/hicolor/32x32/apps/com.pingulive.Studio.png
+      - install -Dm644 src-tauri/icons/128x128@2x.png /app/share/icons/hicolor/256x256/apps/com.pingulive.Studio.png
+      - mkdir -p /app/lib/ffmpeg
+    sources:
+      - type: dir
+        path: ..
