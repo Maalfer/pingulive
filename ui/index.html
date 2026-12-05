@@ -271,6 +271,7 @@
                 <option value="854x480">854×480</option>
                 <option value="__custom">Personalizada…</option>
               </select>
+              <span class="muted" style="font-size:11px;">En macOS, 4K conserva más detalle de pantallas Retina; requiere más recursos y espacio.</span>
             </div>
             <div class="field" id="encResCustomWrap" style="display:none;">
               <label for="encResCustom">Resolución personalizada (Ancho×Alto)</label>
@@ -314,7 +315,11 @@
                 <option value="mkv">MKV (Matroska)</option>
               </select>
             </div>
-            <div class="field"><label for="encRecVbr">Bitrate de grabación (predeterminado: 12000k)</label><input id="encRecVbr" /></div>
+            <div class="field">
+              <label for="encRecVbr">Bitrate de grabación (objetivo GPU / máximo CPU; predeterminado: 12000k)</label>
+              <input id="encRecVbr" />
+              <span class="muted" style="font-size:11px;">Para 4K, prueba 30000k–50000k; los archivos ocuparán más.</span>
+            </div>
             <div class="field" style="grid-column: 1 / -1;">
               <label for="recDirInput">Carpeta donde se guardan los vídeos</label>
               <div class="controls" style="gap:6px;">

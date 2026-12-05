@@ -310,6 +310,7 @@ pub async fn configure_pipeline(
             Some(detect_gpu_encoder_cached(&config.encoding.ffmpeg_path).await?)
         }
     };
+    let constant_quality_recording = purpose == PipelinePurpose::Recording && gpu.is_none();
 
     // Apply VAAPI device BEFORE inputs? Actually ffmpeg accepts -vaapi_device before -c:v or globally.
     // If VAAPI + filter_complex are both active, merge video filter into filter_complex so FFmpeg doesn't reject -vf + -filter_complex.
@@ -367,6 +368,9 @@ pub async fn configure_pipeline(
                     "-pix_fmt",
                     "yuv420p",
                 ]);
+                if purpose == PipelinePurpose::Recording {
+                    cmd.args(["-spatial_aq", "1"]);
+                }
             }
             _ => {
                 cmd.args([
@@ -377,6 +381,9 @@ pub async fn configure_pipeline(
                     "-pix_fmt",
                     "yuv420p",
                 ]);
+                if constant_quality_recording {
+                    cmd.args(["-crf", "10"]);
+                }
                 if purpose == PipelinePurpose::Stream {
                     cmd.args(["-tune", "zerolatency"]);
                 }
@@ -392,15 +399,18 @@ pub async fn configure_pipeline(
     };
     let bufsize = double_bitrate(bitrate);
     // For recordings allow bitrate peaks up to the VBV buffer so complex
-    // scenes keep quality; streaming stays at a strict CBR for ingest.
+    // scenes keep quality; CPU recordings use CRF with the configured bitrate
+    // as a ceiling, while streaming stays at a strict CBR for ingest.
     let maxrate = match purpose {
         PipelinePurpose::Stream => bitrate.to_string(),
+        PipelinePurpose::Recording if constant_quality_recording => bitrate.to_string(),
         PipelinePurpose::Recording => bufsize.clone(),
     };
 
+    if !constant_quality_recording {
+        cmd.args(["-b:v", bitrate]);
+    }
     cmd.args([
-        "-b:v",
-        bitrate,
         "-maxrate",
         &maxrate,
         "-bufsize",

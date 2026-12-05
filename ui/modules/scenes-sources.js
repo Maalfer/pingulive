@@ -59,6 +59,11 @@ function renderScenes() {
   }
 }
 
+const ICON_EYE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.7"/></svg>';
+const ICON_EYE_OFF = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l18 18"/><path d="M10.7 6.3A11.5 11.5 0 0 1 12 6c6.5 0 10 6 10 6a15.6 15.6 0 0 1-3.8 4.4M9.5 9.6A2.7 2.7 0 0 0 12 14.7c.8 0 1.5-.3 2-.9M6.2 6.3C2.8 8.2 2 12 2 12s3.5 6 10 6c1.3 0 2.5-.2 3.6-.6"/></svg>';
+const ICON_LOCK = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2.2"/><path d="M8 10V7a4 4 0 1 1 8 0v3"/></svg>';
+const ICON_UNLOCK = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2.2"/><path d="M8 10V7a4 4 0 0 1 7.7-1.5"/></svg>';
+
 function renderSources() {
   const list = $('sourceList');
   list.innerHTML = '';
@@ -92,10 +97,12 @@ function renderSources() {
         <button class="source-select" type="button" aria-pressed="${src.id === selectedSourceId}" aria-haspopup="menu" aria-expanded="false" aria-controls="contextMenu">
           <span>${escapeHtml(src.name)}</span>
         </button>
-        <button class="eye ${src.enabled ? '' : 'off'}" type="button" title="${src.enabled ? 'Ocultar' : 'Mostrar'} ${escapeHtml(src.name)}" aria-label="Visibilidad de ${escapeHtml(src.name)}" aria-pressed="${src.enabled}">${src.enabled ? '👁' : '🚫'}</button>
-        <button class="lock ${src.settings?.locked ? 'on' : ''}" type="button" title="${src.settings?.locked ? 'Desbloquear posición' : 'Fijar posición'} ${escapeHtml(src.name)}" aria-label="Bloqueo de posición de ${escapeHtml(src.name)}" aria-pressed="${!!src.settings?.locked}">${src.settings?.locked ? '🔒' : '🔓'}</button>
       </div>
-      <span class="meta">${escapeHtml(kindLabel)}</span>`;
+      <div class="source-actions">
+        <span class="meta">${escapeHtml(kindLabel)}</span>
+        <button class="eye ${src.enabled ? '' : 'off'}" type="button" title="${src.enabled ? 'Ocultar' : 'Mostrar'} ${escapeHtml(src.name)}" aria-label="Visibilidad de ${escapeHtml(src.name)}" aria-pressed="${src.enabled}">${src.enabled ? ICON_EYE : ICON_EYE_OFF}</button>
+        <button class="lock ${src.settings?.locked ? 'on' : ''}" type="button" title="${src.settings?.locked ? 'Desbloquear posición' : 'Fijar posición'} ${escapeHtml(src.name)}" aria-label="Bloqueo de posición de ${escapeHtml(src.name)}" aria-pressed="${!!src.settings?.locked}">${src.settings?.locked ? ICON_LOCK : ICON_UNLOCK}</button>
+      </div>`;
     const selectButton = el.querySelector('.source-select');
     selectButton.setAttribute('aria-label', `Seleccionar fuente ${src.name}, ${kindLabel}`);
     selectButton.dataset.sourceId = src.id;
@@ -113,7 +120,9 @@ function renderSources() {
     };
     el.ondblclick = (ev) => {
       if (ev.target.closest('.eye') || ev.target.closest('.lock')) return;
-      renameSourcePrompt(scene, src);
+      const freshScene = currentScene() || scene;
+      const freshSrc = freshScene.sources?.find((s) => s.id === src.id) || src;
+      openSourceProperties(freshScene, freshSrc);
     };
     const showSourceMenu = (x, y) => {
       selectedSourceId = src.id;

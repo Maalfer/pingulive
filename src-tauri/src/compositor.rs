@@ -687,15 +687,14 @@ impl Compositor {
                         let sig = ProducerSignature::from_source(src, canvas_size);
                         let keep = producers.get(&id).is_some_and(|p| p.signature == sig);
                         if !keep {
-                            // Preserve active portal session if it's window_capture or portal screen_capture with same kind
-                            let is_portal = producers.get(&id).is_some_and(|p| {
+                            let keep_capture = producers.get(&id).is_some_and(|p| {
                                 matches!(p.backend, ProducerBackend::Capture { .. })
+                                    && p.signature.kind == src.kind
+                                    && p.signature.display == src.settings.display
+                                    && p.signature.device == src.settings.device
+                                    && p.signature.canvas_size == canvas_size
                             });
-                            if is_portal
-                                && producers
-                                    .get(&id)
-                                    .is_some_and(|p| p.signature.kind == src.kind)
-                            {
+                            if keep_capture {
                                 if let Some(p) = producers.get_mut(&id) {
                                     p.signature = sig;
                                 }
@@ -977,6 +976,7 @@ impl Compositor {
             .unwrap_or_else(|_| "ffmpeg".to_string());
         let request = CaptureRequest {
             kind,
+            output_size: canvas_size,
             restore_token: source.settings.restore_token.clone(),
             window_title: source.settings.device.clone(),
             device: source

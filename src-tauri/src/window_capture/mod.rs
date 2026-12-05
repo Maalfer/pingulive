@@ -59,6 +59,7 @@ pub type EndedCallback = Box<dyn FnOnce() + Send>;
 #[allow(dead_code)] // window_title/device/ffmpeg_path solo se usan en Windows y macOS
 pub struct CaptureRequest {
     pub kind: CaptureKind,
+    pub output_size: (u32, u32),
     pub restore_token: Option<String>,
     /// Window title for `kind == Window` on Windows (gdigrab `title=`).
     pub window_title: Option<String>,
@@ -71,6 +72,7 @@ impl Default for CaptureRequest {
     fn default() -> Self {
         Self {
             kind: CaptureKind::Monitor,
+            output_size: (1920, 1080),
             restore_token: None,
             window_title: None,
             device: None,
@@ -183,7 +185,16 @@ fn start_sck_capture(
 
     let cancelled = Arc::new(AtomicBool::new(false));
     let fps = fps_limit.load(Ordering::Relaxed).clamp(1, 60);
-    let worker = sck::start(window_id, fps, on_frame, on_ended, Arc::clone(&cancelled));
+    let (max_width, max_height) = req.output_size;
+    let worker = sck::start(
+        window_id,
+        fps,
+        max_width,
+        max_height,
+        on_frame,
+        on_ended,
+        Arc::clone(&cancelled),
+    );
     Ok(CaptureHandle {
         restore_token: None,
         backend: Backend::Worker {
@@ -226,7 +237,16 @@ fn start_sck_display_capture(
 
     let cancelled = Arc::new(AtomicBool::new(false));
     let fps = fps_limit.load(Ordering::Relaxed).clamp(1, 60);
-    let worker = sck::start_display(display_id, fps, on_frame, on_ended, Arc::clone(&cancelled));
+    let (max_width, max_height) = req.output_size;
+    let worker = sck::start_display(
+        display_id,
+        fps,
+        max_width,
+        max_height,
+        on_frame,
+        on_ended,
+        Arc::clone(&cancelled),
+    );
     Ok(CaptureHandle {
         restore_token: None,
         backend: Backend::Worker {

@@ -179,7 +179,7 @@ mod tests {
     use crate::config::{AppConfig, RecordingEncoder};
 
     #[tokio::test]
-    async fn recording_command_uses_recording_bitrate_without_low_latency_tune() {
+    async fn cpu_recording_uses_constant_quality_and_respects_bitrate_ceiling() {
         let mut config = AppConfig::default();
         config.input.kind = "test".to_string();
         config.encoding.recording_video_bitrate = "14000k".to_string();
@@ -191,9 +191,12 @@ mod tests {
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
-        let bitrate_index = args.iter().position(|arg| arg == "-b:v").unwrap();
+        let quality_index = args.iter().position(|arg| arg == "-crf").unwrap();
+        let maxrate_index = args.iter().position(|arg| arg == "-maxrate").unwrap();
 
-        assert_eq!(args[bitrate_index + 1], "14000k");
+        assert_eq!(args[quality_index + 1], "10");
+        assert_eq!(args[maxrate_index + 1], "14000k");
+        assert!(!args.iter().any(|arg| arg == "-b:v"));
         assert!(!args.iter().any(|arg| arg == "zerolatency"));
     }
 

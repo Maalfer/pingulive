@@ -1,6 +1,6 @@
 [package]
 name = "pingulive"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Pingulive Studio - Multistreaming desktop app (Twitch, YouTube, X) built in Rust"
 license = "MIT"
@@ -49,3 +49,6 @@ screencapturekit = "12"
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+
+[profile.dev]
+opt-level = 1

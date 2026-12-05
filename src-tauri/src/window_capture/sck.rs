@@ -75,6 +75,8 @@ pub fn list_windows() -> Vec<MacosWindow> {
 pub fn start(
     window_id: u32,
     fps: u32,
+    max_width: u32,
+    max_height: u32,
     on_frame: FrameCallback,
     on_ended: EndedCallback,
     cancelled: Arc<AtomicBool>,
@@ -85,6 +87,8 @@ pub fn start(
             run_capture(
                 CaptureTarget::Window(window_id),
                 fps,
+                max_width,
+                max_height,
                 on_frame,
                 on_ended,
                 cancelled,
@@ -96,6 +100,8 @@ pub fn start(
 pub fn start_display(
     display_id: u32,
     fps: u32,
+    max_width: u32,
+    max_height: u32,
     on_frame: FrameCallback,
     on_ended: EndedCallback,
     cancelled: Arc<AtomicBool>,
@@ -106,6 +112,8 @@ pub fn start_display(
             run_capture(
                 CaptureTarget::Display(display_id),
                 fps,
+                max_width,
+                max_height,
                 on_frame,
                 on_ended,
                 cancelled,
@@ -131,6 +139,8 @@ fn init_cg() {
 fn run_capture(
     target: CaptureTarget,
     fps: u32,
+    max_width: u32,
+    max_height: u32,
     on_frame: FrameCallback,
     on_ended: EndedCallback,
     cancelled: Arc<AtomicBool>,
@@ -168,8 +178,8 @@ fn run_capture(
             let (width, height) = capped_even_dims(
                 (size.width * 2.0).round().max(2.0) as u32,
                 (size.height * 2.0).round().max(2.0) as u32,
-                1920,
-                1080,
+                max_width,
+                max_height,
             );
             let filter = match SCContentFilter::create().with_window(&window).build() {
                 Ok(filter) => filter,
@@ -193,7 +203,8 @@ fn run_capture(
                 end_capture(&mut on_ended);
                 return;
             };
-            let (width, height) = capped_even_dims(display.width(), display.height(), 1920, 1080);
+            let (width, height) =
+                capped_even_dims(display.width(), display.height(), max_width, max_height);
             let filter = match SCContentFilter::create()
                 .with_display(&display)
                 .with_excluding_windows(&[])
@@ -219,7 +230,7 @@ fn run_capture(
         .with_fps(fps.clamp(1, 60))
         .with_scales_to_fit(true)
         .with_shows_cursor(true)
-        .with_queue_depth(4);
+        .with_queue_depth(2);
 
     let mut stream = match SCStream::new(&filter, &config) {
         Ok(s) => s,

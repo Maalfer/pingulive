@@ -184,3 +184,14 @@ pub fn capped_even_dims(width: u32, height: u32, max_w: u32, max_h: u32) -> (u32
     let h = ((height as f64 * scale).round() as u32).max(2) / 2 * 2;
     (w.max(2), h.max(2))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::capped_even_dims;
+
+    #[test]
+    fn preserves_retina_capture_pixels_when_output_is_4k() {
+        assert_eq!(capped_even_dims(3024, 1964, 3840, 2160), (3024, 1964));
+        assert_eq!(capped_even_dims(3024, 1964, 1920, 1080), (1662, 1080));
+    }
+}
