@@ -1,4 +1,5 @@
 mod audio;
+mod agent_api;
 mod browser_source;
 mod compositor;
 mod config;
@@ -18,6 +19,7 @@ use config::{
 };
 use ffmpeg_proc::{gpu_capability, GpuCapability};
 use recording::{RecordingManager, RecordingSnapshot};
+use serde_json::Value;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1086,6 +1088,87 @@ async fn get_preview_frame(state: State<'_, AppState>) -> Result<String, String>
     Ok(STANDARD.encode(&frame))
 }
 
+#[derive(Serialize)]
+struct AgentApiInfo {
+    enabled: bool,
+    endpoint: String,
+    token: String,
+}
+
+fn agent_api_info(enabled: bool, endpoint: String, token: &str) -> AgentApiInfo {
+    AgentApiInfo {
+        enabled,
+        endpoint,
+        token: if enabled {
+            token.to_string()
+        } else {
+            String::new()
+        },
+    }
+}
+
+#[tauri::command]
+async fn get_agent_api_info(state: State<'_, AppState>) -> Result<AgentApiInfo, String> {
+    let cfg = state.config.lock().await;
+    Ok(agent_api_info(
+        cfg.agent_api_enabled,
+        format!("http://127.0.0.1:{}/mcp", state.preview_port),
+        &cfg.agent_api_token,
+    ))
+}
+
+#[tauri::command]
+async fn set_agent_api_enabled(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<AgentApiInfo, String> {
+    let mut cfg = state.config.lock().await;
+    if enabled && cfg.agent_api_token.is_empty() {
+        cfg.agent_api_token = agent_api::generate_token()?;
+    }
+    cfg.agent_api_enabled = enabled;
+    cfg.save(&state.config_path).map_err(|error| error.to_string())?;
+    Ok(agent_api_info(
+        cfg.agent_api_enabled,
+        format!("http://127.0.0.1:{}/mcp", state.preview_port),
+        &cfg.agent_api_token,
+    ))
+}
+
+#[tauri::command]
+async fn rotate_agent_api_token(state: State<'_, AppState>) -> Result<AgentApiInfo, String> {
+    let mut cfg = state.config.lock().await;
+    if !cfg.agent_api_enabled {
+        return Err("Activa primero la API MCP para cambiar su token.".to_string());
+    }
+    cfg.agent_api_token = agent_api::generate_token()?;
+    cfg.save(&state.config_path).map_err(|error| error.to_string())?;
+    Ok(agent_api_info(
+        true,
+        format!("http://127.0.0.1:{}/mcp", state.preview_port),
+        &cfg.agent_api_token,
+    ))
+}
+
+#[tauri::command]
+async fn complete_agent_invocation(
+    bridge: State<'_, agent_api::AgentBridge>,
+    id: String,
+    result: Option<Value>,
+    error: Option<String>,
+) -> Result<(), String> {
+    bridge.complete_invocation(&id, result, error).await
+}
+
+#[tauri::command]
+async fn resolve_agent_confirmation(
+    bridge: State<'_, agent_api::AgentBridge>,
+    id: String,
+    approved: bool,
+) -> Result<(), String> {
+    bridge.resolve_confirmation(&id, approved).await
+}
+
 #[allow(dead_code)]
 fn preferred_capture_target(cfg: &AppConfig, targets: &[CaptureTarget]) -> Option<CaptureTarget> {
     let preferred_id = cfg
@@ -1142,12 +1225,14 @@ pub fn run() {
         prev_cpu: Arc::new(std::sync::Mutex::new(None)),
     };
 
+    let agent_bridge = agent_api::AgentBridge::default();
     let comp_for_server = compositor.clone();
     let comp_for_loop = compositor.clone();
     let meter_for_setup = audio_meter.clone();
 
     tauri::Builder::default()
         .manage(state)
+        .manage(agent_bridge.clone())
         .invoke_handler(tauri::generate_handler![
             get_status,
             start_stream,
@@ -1184,11 +1269,24 @@ pub fn run() {
             select_portal_screen_capture,
             get_preview_port,
             get_preview_frame,
-            get_system_stats
+            get_system_stats,
+            get_agent_api_info,
+            set_agent_api_enabled,
+            rotate_agent_api_token,
+            complete_agent_invocation,
+            resolve_agent_confirmation
         ])
-        .setup(move |_app| {
+        .setup(move |app| {
+            let app_state = app.state::<AppState>();
+            let agent_api_state = agent_api::AgentApiState::new(
+                app.handle().clone(),
+                app_state.config.clone(),
+                agent_bridge.clone(),
+            );
             tauri::async_runtime::spawn(async move {
-                if let Err(e) = preview::serve_preview(comp_for_server, listener).await {
+                if let Err(e) =
+                    preview::serve_preview(comp_for_server, agent_api_state, listener).await
+                {
                     tracing::error!("Preview server error: {}", e);
                 }
             });
@@ -1242,6 +1340,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn decodes_folder_file_uri() {
         let path = uri_to_path("file:///home/mario/V%C3%ADdeos/Pingulive").unwrap();
