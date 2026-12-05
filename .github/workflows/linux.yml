@@ -1,0 +1,76 @@
+name: Linux CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    name: Test and build Debian package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential \
+            curl \
+            ffmpeg \
+            file \
+            libayatana-appindicator3-dev \
+            libclang-dev \
+            libpipewire-0.3-dev \
+            libspa-0.2-dev \
+            libssl-dev \
+            librsvg2-dev \
+            libwebkit2gtk-4.1-dev \
+            libxdo-dev \
+            patchelf \
+            wget
+
+      - name: Set up stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Run Rust tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: Test CPU recording with FFmpeg
+        run: >-
+          cargo test --locked --manifest-path src-tauri/Cargo.toml
+          recording::tests::recording_creates_mp4_and_finalizes_when_stopped
+          -- --ignored --exact
+
+      - name: Test scene recording with FFmpeg
+        run: >-
+          cargo test --locked --manifest-path src-tauri/Cargo.toml
+          recording::tests::scene_compositor_records_mp4_via_rawvideo_pipe
+          -- --ignored --exact
+
+      - name: Build Debian package
+        working-directory: src-tauri
+        run: cargo tauri build --bundles deb
+
+      - name: Upload Debian package
+        uses: actions/upload-artifact@v4
+        with:
+          name: pingulive-deb-ubuntu-24.04
+          path: src-tauri/target/release/bundle/deb/*.deb
+          if-no-files-found: error
+          retention-days: 14

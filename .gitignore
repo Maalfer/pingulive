@@ -1,0 +1,8 @@
+target/
+config.toml
+*.log
+.DS_Store
+src-tauri/gen/
+node_modules/
+dist/
+.devin/config.local.json

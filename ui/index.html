@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pingulive Studio</title>
+  <link rel="icon" type="image/png" href="logo.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <nav id="menubar" class="menubar" aria-label="Barra de menú">
+      <div class="menubar-left">
+        <div class="menubar-logo"><div class="app-logo"><img src="logo.png" alt="Pingulive" /></div></div>
+        <div class="menu">
+          <button id="menuFile" class="menu-trigger" aria-haspopup="menu" aria-expanded="false">Archivo</button>
+          <div class="menu-dropdown" role="menu" aria-labelledby="menuFile" hidden>
+            <button class="menu-item" role="menuitem" data-menu-action="record">Iniciar grabación</button>
+            <button class="menu-item" role="menuitem" data-menu-action="open-recordings">Abrir carpeta de grabaciones</button>
+            <div class="menu-separator" role="separator"></div>
+            <button class="menu-item" role="menuitem" data-menu-action="settings">Ajustes…</button>
+            <div class="menu-separator" role="separator"></div>
+            <button class="menu-item" role="menuitem" data-menu-action="exit">Salir</button>
+          </div>
+        </div>
+        <div class="menu">
+          <button id="menuEdit" class="menu-trigger" aria-haspopup="menu" aria-expanded="false">Editar</button>
+          <div class="menu-dropdown" role="menu" aria-labelledby="menuEdit" hidden>
+            <button class="menu-item" role="menuitem" data-menu-action="refresh-devices">Recargar dispositivos</button>
+          </div>
+        </div>
+        <div class="menu">
+          <button id="menuWindows" class="menu-trigger" aria-haspopup="menu" aria-expanded="false">Ventanas</button>
+          <div class="menu-dropdown" role="menu" aria-labelledby="menuWindows" hidden>
+            <button class="menu-item" role="menuitem" data-menu-action="live-output">Salida en vivo</button>
+            <button class="menu-item" role="menuitem" data-menu-action="minimize">Minimizar</button>
+            <button class="menu-item" role="menuitem" data-menu-action="fullscreen">Pantalla completa</button>
+            <div class="menu-separator" role="separator"></div>
+            <button class="menu-item" role="menuitem" data-menu-action="reset-layout">Restablecer distribución</button>
+          </div>
+        </div>
+        <div class="menu">
+          <button id="menuHelp" class="menu-trigger" aria-haspopup="menu" aria-expanded="false">Ayuda</button>
+          <div class="menu-dropdown" role="menu" aria-labelledby="menuHelp" hidden>
+            <button class="menu-item" role="menuitem" data-menu-action="about">Acerca de Pingulive</button>
+          </div>
+        </div>
+      </div>
+    </nav>
+
+    <main class="workspace">
+      <section class="card main-card">
+        <div class="preview-section">
+          <div class="preview-bar">
+            <div class="preview-heading">
+              <span class="badge" id="previewSceneBadge">Escena</span>
+              <span id="previewStatus" class="muted">Iniciando vista previa…</span>
+            </div>
+            <div class="preview-actions">
+              <span id="pidBadge" class="badge">ffmpeg: -</span>
+              <span id="recPill" class="status-pill idle" style="display:none;">● REC</span>
+            </div>
+          </div>
+          <div class="preview-wrap">
+            <div class="preview-canvas" id="previewContainer">
+              <canvas id="previewCanvas"></canvas>
+              <div class="gizmo-layer" id="gizmoLayer"></div>
+              <div class="preview-overlay" id="previewOverlay">Sin señal de captura</div>
+            </div>
+          </div>
+        </div>
+
+        <div id="dockHeightSplitter" class="splitter horizontal" role="separator" aria-orientation="horizontal" aria-label="Cambiar altura de los paneles inferiores" tabindex="0"></div>
+
+        <div class="dock" id="dock">
+          <!-- Escenas -->
+          <div class="dock-panel">
+            <div class="dock-head">
+              <span>Escenas</span>
+              <div class="dock-actions">
+                <button class="btn xs" id="btnAddScene" title="Añadir escena">+</button>
+                <button class="btn xs" id="btnRenameScene" title="Renombrar escena">✎</button>
+                <button class="btn xs" id="btnDelScene" title="Eliminar escena">-</button>
+              </div>
+            </div>
+            <div id="sceneList" class="dock-list"></div>
+            <div class="dock-footer">
+              <span class="muted" style="white-space:nowrap;">Transición:</span>
+              <select id="transitionSelect" style="padding:3px 6px;font-size:11px;">
+                <option value="fade">Fundido</option>
+                <option value="cut">Corte</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="dockWidthSplitter" class="splitter vertical" role="separator" aria-orientation="vertical" aria-label="Cambiar ancho entre Escenas y Fuentes" tabindex="0"></div>
+
+          <!-- Fuentes -->
+          <div class="dock-panel">
+            <div class="dock-head">
+              <span>Fuentes</span>
+              <div class="dock-actions">
+                <button class="btn xs primary" id="btnAddSource">+ Fuente</button>
+                <button class="btn xs" id="btnMoveSourceDown" title="Bajar capa">▼</button>
+                <button class="btn xs" id="btnMoveSourceUp" title="Subir capa">▲</button>
+                <button class="btn xs" id="btnDelSource" title="Eliminar fuente">-</button>
+              </div>
+            </div>
+            <div id="sourceList" class="dock-list"></div>
+
+            <div id="sourceProps" class="source-props" style="display:none;">
+              <div class="prop-title">
+                <span id="propSourceName">Propiedades</span>
+                <div class="dock-actions">
+                  <button class="btn xs" id="btnPresetFull" title="Pantalla completa">Full</button>
+                  <button class="btn xs" id="btnPresetPipBr" title="Esquina inferior derecha">PiP ↘</button>
+                  <button class="btn xs" id="btnPresetPipTr" title="Esquina superior derecha">PiP ↗</button>
+                </div>
+              </div>
+
+              <div class="prop-row">
+                <label style="margin:0;min-width:56px;">Opacidad</label>
+                <input id="propOpacity" type="range" min="0" max="100" step="1" value="100" />
+                <span id="propOpacityVal" class="muted" style="min-width:34px;text-align:right;">100%</span>
+              </div>
+              <div class="prop-row">
+                <label style="margin:0;min-width:56px;">Ajuste</label>
+                <select id="propFitMode" style="padding:3px 6px;font-size:11px;">
+                  <option value="contain">Contener</option>
+                  <option value="cover">Cubrir</option>
+                  <option value="stretch">Estirar</option>
+                </select>
+              </div>
+
+              <div id="screenSourceProps" style="display:none;margin-top:6px;">
+                <label>Monitor / pantalla a capturar</label>
+                <select id="captureTargetSelect"></select>
+                <div class="controls" style="margin-top:6px;">
+                  <button class="btn xs primary" id="btnApplyTarget">Aplicar monitor…</button>
+                  <span id="targetMsg" class="muted"></span>
+                </div>
+              </div>
+
+              <div id="windowSourceProps" style="display:none;margin-top:6px;">
+                <div class="controls">
+                  <button class="btn xs primary" id="btnSelectWindow">Seleccionar ventana…</button>
+                  <span id="windowTargetMsg" class="muted">COSMIC abrirá su selector de ventana.</span>
+                </div>
+              </div>
+
+              <div id="cameraSourceProps" style="display:none;margin-top:6px;">
+                <label>Dispositivo de cámara / capturadora</label>
+                <select id="cameraDeviceSelect"></select>
+                <div class="controls" style="margin-top:6px;">
+                  <button class="btn xs primary" id="btnApplyCamera">Aplicar cámara</button>
+                </div>
+              </div>
+
+              <div id="imageSourceProps" style="display:none;margin-top:6px;">
+                <label>Ruta de imagen (PNG, JPG, BMP)</label>
+                <div class="prop-row">
+                  <input id="imagePathInput" type="text" placeholder="/ruta/a/logo.png" />
+                  <button class="btn xs primary" id="btnApplyImage">Aplicar</button>
+                </div>
+              </div>
+
+              <div id="mediaSourceProps" style="display:none;margin-top:6px;">
+                <label>Ruta del vídeo</label>
+                <div class="prop-row">
+                  <input id="mediaPathInput" type="text" placeholder="/ruta/a/video.mp4" />
+                  <button class="btn xs primary" id="btnApplyMedia">Aplicar</button>
+                </div>
+                <label style="margin-top:5px;display:flex;align-items:center;gap:6px;">
+                  <input id="mediaLoopCheck" type="checkbox" style="width:auto;" checked /> Reproducir en bucle
+                </label>
+              </div>
+
+              <div id="textSourceProps" style="display:none;margin-top:6px;">
+                <label>Texto</label>
+                <input id="textContentInput" type="text" placeholder="Pingulive Studio" />
+                <div class="prop-row">
+                  <input id="textFontSizeInput" type="number" min="12" max="180" value="48" title="Tamaño de fuente" style="width:70px;" />
+                  <input id="textColorInput" type="color" value="#ffffff" title="Color del texto" />
+                  <input id="textBgInput" type="text" placeholder="Fondo opcional (ej. #000000)" />
+                  <button class="btn xs primary" id="btnApplyText">Aplicar</button>
+                </div>
+              </div>
+
+              <div id="colorSourceProps" style="display:none;margin-top:6px;">
+                <label>Color sólido o barras de prueba</label>
+                <div class="prop-row">
+                  <input id="colorPickerInput" type="color" value="#1d2230" />
+                  <button class="btn xs primary" id="btnApplyColor">Aplicar color</button>
+                  <button class="btn xs" id="btnApplyTestBars">Barras SMPTE</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="dockSourcesSplitter" class="splitter vertical" role="separator" aria-orientation="vertical" aria-label="Cambiar ancho entre Fuentes y Mezclador" tabindex="0"></div>
+
+          <!-- Mezclador de Audio -->
+          <div class="dock-panel">
+            <div class="dock-head">
+              <span>Mezclador de audio</span>
+              <button class="btn xs" id="btnRefreshAudio" title="Detectar dispositivos de sonido">↻</button>
+            </div>
+            <div class="mixer-grid">
+              <!-- Canal: Audio del escritorio -->
+              <div class="mixer-strip" id="stripDesktop">
+                <div class="mixer-global-bar" id="desktopGlobalBar" title="Canal global">Global</div>
+                <button class="mixer-ch-btn" id="btnDesktopMenu" type="button" title="Seleccionar dispositivo de audio del PC">
+                  <span class="mixer-ch-name">Audio del escritorio</span>
+                  <span class="mixer-caret">▾</span>
+                </button>
+                <div class="mixer-db" id="desktopDbLabel">0.0 dB</div>
+                <div class="mixer-main">
+                  <div class="v-fader" id="desktopFader" role="slider" aria-label="Volumen de audio del escritorio" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" tabindex="0">
+                    <div class="v-fader-ticks"></div>
+                    <div class="v-fader-track">
+                      <div class="v-fader-fill" id="desktopFaderFill"></div>
+                    </div>
+                    <div class="v-fader-thumb" id="desktopFaderThumb"></div>
+                  </div>
+                  <canvas class="vu-canvas" id="desktopVuCanvas" width="52" height="132"></canvas>
+                </div>
+                <div class="mixer-device-hint" id="desktopDeviceHint" title="">Predeterminado</div>
+                <div class="mixer-bottom-btns">
+                  <button class="mixer-icon-btn" id="btnDesktopMute" title="Silenciar audio del escritorio">🔊</button>
+                  <button class="mixer-icon-btn" id="btnDesktopMonitor" title="Monitorización de audio (escuchar)">🎧</button>
+                </div>
+              </div>
+
+              <!-- Canal: Mic/Aux -->
+              <div class="mixer-strip" id="stripMic">
+                <div class="mixer-global-bar" id="micGlobalBar" title="Canal global">Global</div>
+                <button class="mixer-ch-btn" id="btnMicMenu" type="button" title="Seleccionar micrófono">
+                  <span class="mixer-ch-name">Mic/Aux</span>
+                  <span class="mixer-caret">▾</span>
+                </button>
+                <div class="mixer-db" id="micDbLabel">0.0 dB</div>
+                <div class="mixer-main">
+                  <div class="v-fader" id="micFader" role="slider" aria-label="Volumen de micrófono" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" tabindex="0">
+                    <div class="v-fader-ticks"></div>
+                    <div class="v-fader-track">
+                      <div class="v-fader-fill" id="micFaderFill"></div>
+                    </div>
+                    <div class="v-fader-thumb" id="micFaderThumb"></div>
+                  </div>
+                  <canvas class="vu-canvas" id="micVuCanvas" width="52" height="132"></canvas>
+                </div>
+                <div class="mixer-device-hint" id="micDeviceHint" title="">Predeterminado</div>
+                <div class="mixer-bottom-btns">
+                  <button class="mixer-icon-btn" id="btnMicMute" title="Silenciar micrófono">🔊</button>
+                  <button class="mixer-icon-btn" id="btnMicMonitor" title="Monitorización de micrófono (escuchar)">🎧</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="dockMixerSplitter" class="splitter vertical" role="separator" aria-orientation="vertical" aria-label="Cambiar ancho entre Mezclador y Controles" tabindex="0"></div>
+
+          <!-- Controles -->
+          <div class="dock-panel">
+            <div class="dock-head"><span>Controles</span></div>
+            <div class="recording-content">
+              <button class="btn primary" id="btnQuickStream">▶ Iniciar directo</button>
+              <button class="btn primary" id="btnRecord">● Iniciar grabación</button>
+              <div class="controls">
+                <button class="btn small" id="btnOpenFolder" style="flex:1;">📁 Grabaciones</button>
+              </div>
+              <div id="recordingStatus" class="recording-status">Los vídeos se guardarán en Vídeos/Pingulive.</div>
+              <div id="recordingPath" class="recording-status"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Output Popover -->
+        <div class="output-panel" id="outputPanel">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+            <strong style="font-size:13px;">Salida en vivo (Multistream)</strong>
+            <span class="muted">1 encode → N destinos</span>
+          </div>
+          <div class="platforms" id="platforms"></div>
+          <div id="log" class="log"></div>
+          <div class="controls">
+            <button class="btn primary" id="btnStart">▶ Iniciar directo</button>
+            <button class="btn danger" id="btnStop">■ Detener</button>
+            <button class="btn small" id="btnRefresh">↻</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer id="footer" class="footer">
+      <div class="footer-left">
+        <span>CPU: <b id="footerCpu">-</b></span>
+        <span>Fuente activa: <b id="footerInputKind">scene</b></span>
+      </div>
+      <div class="footer-right">
+        <span id="gpuBadge" class="badge">GPU: comprobando…</span>
+        <span id="encBadge" class="badge">1280x720 · 30 FPS</span>
+        <span id="footerRecState"></span>
+        <span id="footerState" class="footer-state idle">● OFFLINE</span>
+        <span id="footerDuration">00:00:00</span>
+      </div>
+    </footer>
+  </div>
+
+  <div id="modalBackdrop" class="modal-backdrop"></div>
+
+  <section class="modal" id="settingsModal" aria-labelledby="settingsTitle">
+    <h2 id="settingsTitle" style="margin-top:0;display:flex;align-items:center;gap:10px;">
+      Configuración <button class="btn small" id="btnCloseSettings" style="margin-left:auto;">✕</button>
+    </h2>
+    <div class="section-title">Entrada de vídeo principal</div>
+    <div class="form-grid">
+      <div class="field">
+        <label>Origen de directo y grabación</label>
+        <select id="inputKind">
+          <option value="scene">Escena activa (Compositor OBS)</option>
+          <option value="test">Patrón de prueba (testsrc2)</option>
+          <option value="rtmp">Pull RTMP externo</option>
+          <option value="file">Archivo de vídeo en bucle</option>
+        </select>
+      </div>
+      <div class="field"><label>URL / ruta (solo para rtmp o file)</label><input id="inputUrl" /></div>
+    </div>
+
+    <div class="section-title">Vídeo y codificación</div>
+    <div class="form-grid">
+      <div class="field"><label>Resolución de salida (ej. 1920x1080, 1280x720)</label><input id="encRes" /></div>
+      <div class="field"><label>FPS de directo y grabación (1–60)</label><input id="encFps" type="number" min="1" max="60" /></div>
+      <div class="field"><label>FPS de vista previa / COSMIC (1–60)</label><input id="captureFps" type="number" min="1" max="60" step="1" /></div>
+      <div class="field"><label>Duración de transición Fundido (ms)</label><input id="transitionMs" type="number" min="50" max="2000" step="50" /></div>
+      <div class="field">
+        <label>Codificador para directos</label>
+        <select id="streamEncoder">
+          <option value="cpu">CPU (libx264)</option>
+          <option value="gpu">GPU (VAAPI / NVENC)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Codificador para grabaciones</label>
+        <select id="recordingEncoder">
+          <option value="cpu">CPU (libx264)</option>
+          <option value="gpu">GPU (VAAPI / NVENC)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Formato de grabación</label>
+        <select id="recordingFormat">
+          <option value="mp4">MP4 (fragmentado seguro)</option>
+          <option value="mkv">MKV (Matroska)</option>
+        </select>
+      </div>
+      <div class="field"><label>Preset x264</label><input id="encPreset" /></div>
+      <div class="field"><label>Bitrate de vídeo (ej. 4500k, 6000k)</label><input id="encVbr" /></div>
+      <div class="field"><label>Bitrate de audio (ej. 160k)</label><input id="encAbr" /></div>
+      <div class="field"><label>Ruta ffmpeg</label><input id="encFfmpeg" /></div>
+    </div>
+
+    <div class="section-title">Plataformas de directo</div>
+    <div class="form-grid">
+      <div class="field"><label>Twitch - RTMP URL</label><input id="twUrl" /></div>
+      <div class="field"><label>Twitch - Stream Key</label><input id="twKey" type="password" autocomplete="off" /></div>
+      <div class="field"><label>YouTube - RTMP URL</label><input id="ytUrl" /></div>
+      <div class="field"><label>YouTube - Stream Key</label><input id="ytKey" type="password" autocomplete="off" /></div>
+      <div class="field"><label>X (Twitter) - RTMP URL</label><input id="xUrl" /></div>
+      <div class="field"><label>X (Twitter) - Stream Key</label><input id="xKey" type="password" autocomplete="off" /></div>
+    </div>
+    <div class="controls" style="margin-top:10px;">
+      <button class="btn primary" id="btnSave">Guardar configuración</button>
+      <span id="saveMsg" class="saveMsg"></span>
+    </div>
+  </section>
+
+  <section class="modal small-modal" id="aboutModal" aria-labelledby="aboutTitle">
+    <h2 id="aboutTitle" style="margin-top:0;display:flex;align-items:center;gap:10px;">
+      Acerca de Pingulive Studio <button class="btn small" id="btnCloseAbout" style="margin-left:auto;">✕</button>
+    </h2>
+    <p class="muted" style="font-size:12px;">Pingulive Studio · Estudio de escenas, grabación local y multistream en Rust + Tauri v2.</p>
+    <p class="muted" style="font-size:12px;">Las grabaciones locales se guardan en <code>Vídeos/Pingulive</code>.</p>
+  </section>
+
+  <div id="contextMenu" class="context-menu"></div>
+  <script src="app.js"></script>
+</body>
+</html>

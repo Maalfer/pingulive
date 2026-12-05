@@ -1,0 +1,63 @@
+# Pingulive Studio - configuración
+# Copia este archivo a config.toml y completa tus stream keys.
+
+server_host = "127.0.0.1"
+server_port = 8080
+transition = "fade"
+transition_duration_ms = 250
+
+[input]
+# kind: "scene" | "test" | "rtmp" | "file"
+# - scene: usa la escena activa compuesta (pantalla, ventana, cámara, imagen, texto, etc.)
+# - test: genera barras de color (útil para probar sin fuentes)
+# - rtmp: tira de una fuente RTMP externa
+# - file: reproduce un archivo de video en bucle
+kind = "scene"
+url = "rtmp://127.0.0.1:1935/live/stream"
+
+[encoding]
+video_bitrate = "4500k"
+audio_bitrate = "160k"
+resolution = "1280x720"
+fps = 30
+# Presets x264: ultrafast, superfast, veryfast, faster, fast, medium, slow
+preset = "veryfast"
+ffmpeg_path = "ffmpeg"
+# FPS de la vista previa / captura COSMIC (1-60)
+capture_fps = 60
+# Codificador para directos: "cpu" (x264) o "gpu" (VAAPI/NVENC)
+stream_encoder = "cpu"
+# Codificador para grabaciones locales: "cpu" (x264) o "gpu" (VAAPI/NVENC)
+recording_encoder = "cpu"
+# Formato de grabación: "mp4" o "mkv"
+recording_format = "mp4"
+
+[audio.mic]
+enabled = false
+device = "default"
+volume = 1.0
+muted = false
+
+[audio.desktop]
+enabled = false
+device = "default"
+volume = 1.0
+muted = false
+
+[twitch]
+name = "Twitch"
+enabled = false
+rtmp_url = "rtmp://live.twitch.tv/app"
+stream_key = ""
+
+[youtube]
+name = "YouTube"
+enabled = false
+rtmp_url = "rtmp://a.rtmp.youtube.com/live2"
+stream_key = ""
+
+[twitter]
+name = "X (Twitter)"
+enabled = false
+rtmp_url = "rtmps://ca.pscp.tv:443/x"
+stream_key = ""
