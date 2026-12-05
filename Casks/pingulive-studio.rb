@@ -4,8 +4,7 @@ cask "pingulive-studio" do
   version "0.1.0"
   sha256 :no_check
 
-  url "https://github.com/Maalfer/pingulive/releases/download/v#{version}/Pingulive-Studio_#{version}_#{arch}.dmg",
-      verified: "github.com/Maalfer/pingulive/"
+  url "https://github.com/Maalfer/pingulive/releases/download/v#{version}/Pingulive-Studio_#{version}_#{arch}.dmg"
   name "Pingulive Studio"
   desc "Desktop multistreaming studio for Twitch, YouTube and X"
   homepage "https://github.com/Maalfer/pingulive"
@@ -15,7 +14,7 @@ cask "pingulive-studio" do
     strategy :github_latest
   end
 
-  depends_on macos: ">= :monterey"
+  depends_on macos: :monterey
   depends_on formula: "ffmpeg"
 
   app "Pingulive Studio.app"
