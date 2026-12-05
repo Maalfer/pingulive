@@ -22,6 +22,12 @@ pub struct GpuCapability {
     pub label: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PipelinePurpose {
+    Stream,
+    Recording,
+}
+
 static GPU_CACHE: tokio::sync::OnceCell<Mutex<Option<(String, Result<GpuEncoder, String>)>>> =
     tokio::sync::OnceCell::const_new();
 
@@ -183,6 +189,7 @@ pub async fn configure_pipeline(
     cmd: &mut Command,
     config: &AppConfig,
     encoder: RecordingEncoder,
+    purpose: PipelinePurpose,
 ) -> Result<bool> {
     let (w, h) = config.encoding.parsed_resolution();
     let fps = config.encoding.clamped_fps();
@@ -209,12 +216,7 @@ pub async fn configure_pipeline(
                 "-i",
                 "pipe:0",
             ]);
-            audio::configure_scene_audio_inputs(
-                cmd,
-                &config.audio,
-                1,
-                &config.encoding.ffmpeg_path,
-            )
+            audio::configure_scene_audio_inputs(cmd, &config.audio, 1, &config.encoding.ffmpeg_path)
         }
         "test" => {
             let size = format!("{w}x{h}");
@@ -315,13 +317,17 @@ pub async fn configure_pipeline(
         }
         match gpu {
             Some(GpuEncoder::Nvenc) => {
+                let tune = match purpose {
+                    PipelinePurpose::Stream => "ll",
+                    PipelinePurpose::Recording => "hq",
+                };
                 cmd.args([
                     "-c:v",
                     "h264_nvenc",
                     "-preset",
                     "p4",
                     "-tune",
-                    "ll",
+                    tune,
                     "-pix_fmt",
                     "yuv420p",
                 ]);
@@ -332,18 +338,22 @@ pub async fn configure_pipeline(
                     "libx264",
                     "-preset",
                     &config.encoding.preset,
-                    "-tune",
-                    "zerolatency",
                     "-pix_fmt",
                     "yuv420p",
                 ]);
+                if purpose == PipelinePurpose::Stream {
+                    cmd.args(["-tune", "zerolatency"]);
+                }
             }
         }
     }
 
     let gop = (fps * 2).to_string();
     let fps_str = fps.to_string();
-    let bitrate = &config.encoding.video_bitrate;
+    let bitrate = match purpose {
+        PipelinePurpose::Stream => &config.encoding.video_bitrate,
+        PipelinePurpose::Recording => &config.encoding.recording_video_bitrate,
+    };
     let bufsize = double_bitrate(bitrate);
 
     cmd.args([

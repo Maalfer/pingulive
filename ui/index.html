@@ -51,16 +51,6 @@
     <main class="workspace">
       <section class="card main-card">
         <div class="preview-section">
-          <div class="preview-bar">
-            <div class="preview-heading">
-              <span class="badge" id="previewSceneBadge">Escena</span>
-              <span id="previewStatus" class="muted">Iniciando vista previa…</span>
-            </div>
-            <div class="preview-actions">
-              <span id="pidBadge" class="badge">ffmpeg: -</span>
-              <span id="recPill" class="status-pill idle" style="display:none;">● REC</span>
-            </div>
-          </div>
           <div class="preview-wrap">
             <div class="preview-canvas" id="previewContainer">
               <canvas id="previewWorkspaceCanvas" class="preview-workspace-canvas"></canvas>
@@ -182,9 +172,6 @@
             <div class="recording-content">
               <button class="btn primary" id="btnQuickStream" aria-pressed="false">▶ Iniciar directo</button>
               <button class="btn primary" id="btnRecord" aria-pressed="false">● Iniciar grabación</button>
-              <div class="controls">
-                <button class="btn small" id="btnOpenFolder" style="flex:1;" title="Elegir la carpeta donde se guardan los vídeos">📁 Grabaciones</button>
-              </div>
               <div id="recordingStatus" class="recording-status" role="status" aria-live="polite">Los vídeos se guardarán en Vídeos/Pingulive.</div>
               <div id="recordingPath" class="recording-status"></div>
             </div>
@@ -225,70 +212,148 @@
 
   <div id="modalBackdrop" class="modal-backdrop" aria-hidden="true"></div>
 
-  <section class="modal" id="settingsModal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="settingsDialogTitle" tabindex="-1">
+  <section class="modal settings-modal" id="settingsModal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="settingsDialogTitle" tabindex="-1">
     <h2 style="margin-top:0;display:flex;align-items:center;gap:10px;">
       <span id="settingsDialogTitle">Configuración</span>
       <button class="btn small" id="btnCloseSettings" aria-label="Cerrar configuración" style="margin-left:auto;">✕</button>
     </h2>
-    <div class="section-title">Entrada de vídeo principal</div>
-    <div class="form-grid">
-      <div class="field">
-        <label for="inputKind">Origen de directo y grabación</label>
-        <select id="inputKind">
-          <option value="scene">Escena activa (Compositor OBS)</option>
-          <option value="test">Patrón de prueba (testsrc2)</option>
-          <option value="rtmp">Pull RTMP externo</option>
-          <option value="file">Archivo de vídeo en bucle</option>
-        </select>
-      </div>
-      <div class="field"><label for="inputUrl">URL / ruta (solo para rtmp o file)</label><input id="inputUrl" /></div>
-    </div>
+    <div class="settings-layout">
+      <nav class="settings-nav" role="tablist" aria-label="Secciones de configuración">
+        <button type="button" class="settings-tab active" data-tab="general" role="tab" aria-selected="true">General</button>
+        <button type="button" class="settings-tab" data-tab="video" role="tab" aria-selected="false">Vídeo</button>
+        <button type="button" class="settings-tab" data-tab="recording" role="tab" aria-selected="false">Grabación</button>
+        <button type="button" class="settings-tab" data-tab="stream" role="tab" aria-selected="false">Directo</button>
+        <button type="button" class="settings-tab" data-tab="advanced" role="tab" aria-selected="false">Avanzado</button>
+      </nav>
+      <div class="settings-body">
+        <div class="settings-page active" id="tab-general" role="tabpanel">
+          <div class="section-title">Entrada de vídeo</div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="inputKind">Origen de directo y grabación</label>
+              <select id="inputKind">
+                <option value="scene">Escena activa (Compositor)</option>
+                <option value="test">Patrón de prueba (testsrc2)</option>
+                <option value="rtmp">Pull RTMP externo</option>
+                <option value="file">Archivo de vídeo en bucle</option>
+              </select>
+            </div>
+            <div class="field"><label for="inputUrl">URL / ruta (solo para rtmp o file)</label><input id="inputUrl" /></div>
+          </div>
+          <div class="section-title">Transición</div>
+          <div class="form-grid">
+            <div class="field"><label for="transitionMs">Duración de transición Fundido (ms)</label><input id="transitionMs" type="number" min="50" max="2000" step="50" /></div>
+            <div class="field muted" style="align-self:end;font-size:11px;">El tipo de transición (Fundido / Corte) se cambia en el pie del panel de Escenas.</div>
+          </div>
+        </div>
 
-    <div class="section-title">Vídeo y codificación</div>
-    <div class="form-grid">
-      <div class="field"><label for="encRes">Resolución de salida (ej. 1920x1080, 1280x720)</label><input id="encRes" /></div>
-      <div class="field"><label for="encFps">FPS de directo y grabación (1–60)</label><input id="encFps" type="number" min="1" max="60" /></div>
-      <div class="field"><label for="captureFps">FPS de vista previa / captura (1–60)</label><input id="captureFps" type="number" min="1" max="60" step="1" /></div>
-      <div class="field"><label for="transitionMs">Duración de transición Fundido (ms)</label><input id="transitionMs" type="number" min="50" max="2000" step="50" /></div>
-      <div class="field">
-        <label for="streamEncoder">Codificador para directos</label>
-        <select id="streamEncoder">
-          <option value="cpu">CPU (libx264)</option>
-          <option value="gpu">GPU (VAAPI / NVENC)</option>
-        </select>
-      </div>
-      <div class="field">
-        <label for="recordingEncoder">Codificador para grabaciones</label>
-        <select id="recordingEncoder">
-          <option value="cpu">CPU (libx264)</option>
-          <option value="gpu">GPU (VAAPI / NVENC)</option>
-        </select>
-      </div>
-      <div class="field">
-        <label for="recordingFormat">Formato de grabación</label>
-        <select id="recordingFormat">
-          <option value="mp4">MP4 (fragmentado seguro)</option>
-          <option value="mkv">MKV (Matroska)</option>
-        </select>
-      </div>
-      <div class="field"><label for="encPreset">Preset x264</label><input id="encPreset" /></div>
-      <div class="field"><label for="encVbr">Bitrate de vídeo (ej. 4500k, 6000k)</label><input id="encVbr" /></div>
-      <div class="field"><label for="encAbr">Bitrate de audio (ej. 160k)</label><input id="encAbr" /></div>
-      <div class="field"><label for="encFfmpeg">Ruta ffmpeg</label><input id="encFfmpeg" /></div>
-    </div>
+        <div class="settings-page" id="tab-video" role="tabpanel">
+          <div class="section-title">Salida de vídeo</div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="encResSelect">Resolución de salida</label>
+              <select id="encResSelect">
+                <option value="3840x2160">3840×2160 (4K UHD)</option>
+                <option value="2560x1440">2560×1440 (2K / QHD)</option>
+                <option value="1920x1080">1920×1080 (Full HD)</option>
+                <option value="1600x900">1600×900</option>
+                <option value="1366x768">1366×768</option>
+                <option value="1280x720">1280×720 (HD)</option>
+                <option value="854x480">854×480</option>
+                <option value="__custom">Personalizada…</option>
+              </select>
+            </div>
+            <div class="field" id="encResCustomWrap" style="display:none;">
+              <label for="encResCustom">Resolución personalizada (Ancho×Alto)</label>
+              <input id="encResCustom" placeholder="1920x1080" />
+            </div>
+            <div class="field"><label for="encFps">FPS de salida (1–60)</label><input id="encFps" type="number" min="1" max="60" /></div>
+            <div class="field"><label for="captureFps">FPS de vista previa / captura (1–60)</label><input id="captureFps" type="number" min="1" max="60" step="1" /></div>
+            <div class="field"><label for="encVbr">Bitrate de directo (ej. 4500k, 6000k)</label><input id="encVbr" /></div>
+            <div class="field"><label for="encAbr">Bitrate de audio (ej. 160k)</label><input id="encAbr" /></div>
+            <div class="field">
+              <label for="encPreset">Preset x264</label>
+              <select id="encPreset">
+                <option value="ultrafast">ultrafast</option>
+                <option value="superfast">superfast</option>
+                <option value="veryfast">veryfast</option>
+                <option value="faster">faster</option>
+                <option value="fast">fast</option>
+                <option value="medium">medium</option>
+                <option value="slow">slow</option>
+                <option value="slower">slower</option>
+                <option value="veryslow">veryslow</option>
+              </select>
+            </div>
+          </div>
+        </div>
 
-    <div class="section-title">Plataformas de directo</div>
-    <div class="form-grid">
-      <div class="field"><label for="twUrl">Twitch - RTMP URL</label><input id="twUrl" /></div>
-      <div class="field"><label for="twKey">Twitch - Stream Key</label><input id="twKey" type="password" autocomplete="off" /></div>
-      <div class="field"><label for="ytUrl">YouTube - RTMP URL</label><input id="ytUrl" /></div>
-      <div class="field"><label for="ytKey">YouTube - Stream Key</label><input id="ytKey" type="password" autocomplete="off" /></div>
-      <div class="field"><label for="xUrl">X (Twitter) - RTMP URL</label><input id="xUrl" /></div>
-      <div class="field"><label for="xKey">X (Twitter) - Stream Key</label><input id="xKey" type="password" autocomplete="off" /></div>
-    </div>
-    <div class="controls" style="margin-top:10px;">
-      <button class="btn primary" id="btnSave">Guardar configuración</button>
-      <span id="saveMsg" class="saveMsg" role="status" aria-live="polite"></span>
+        <div class="settings-page" id="tab-recording" role="tabpanel">
+          <div class="section-title">Grabación local</div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="recordingEncoder">Codificador</label>
+              <select id="recordingEncoder">
+                <option value="cpu">CPU (libx264)</option>
+                <option value="gpu">GPU (VAAPI / NVENC)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="recordingFormat">Formato de grabación</label>
+              <select id="recordingFormat">
+                <option value="mp4">MP4 (fragmentado seguro)</option>
+                <option value="mkv">MKV (Matroska)</option>
+              </select>
+            </div>
+            <div class="field"><label for="encRecVbr">Bitrate de grabación (predeterminado: 12000k)</label><input id="encRecVbr" /></div>
+            <div class="field" style="grid-column: 1 / -1;">
+              <label for="recDirInput">Carpeta donde se guardan los vídeos</label>
+              <div class="controls" style="gap:6px;">
+                <input id="recDirInput" placeholder="Predeterminado: Vídeos/Pingulive" style="flex:1;min-width:0;" />
+                <button class="btn small" id="btnPickRecDir" title="Elegir carpeta con el selector del sistema">Examinar…</button>
+                <button class="btn small" id="btnOpenRecDir" title="Abrir la carpeta de grabaciones">Abrir</button>
+              </div>
+              <span id="recDirMsg" class="muted" role="status" aria-live="polite"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-page" id="tab-stream" role="tabpanel">
+          <div class="section-title">Codificación del directo</div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="streamEncoder">Codificador para directos</label>
+              <select id="streamEncoder">
+                <option value="cpu">CPU (libx264)</option>
+                <option value="gpu">GPU (VAAPI / NVENC)</option>
+              </select>
+            </div>
+          </div>
+          <div class="section-title">Plataformas de directo</div>
+          <div class="form-grid">
+            <div class="field"><label for="twUrl">Twitch - RTMP URL</label><input id="twUrl" /></div>
+            <div class="field"><label for="twKey">Twitch - Stream Key</label><input id="twKey" type="password" autocomplete="off" /></div>
+            <div class="field"><label for="ytUrl">YouTube - RTMP URL</label><input id="ytUrl" /></div>
+            <div class="field"><label for="ytKey">YouTube - Stream Key</label><input id="ytKey" type="password" autocomplete="off" /></div>
+            <div class="field"><label for="xUrl">X (Twitter) - RTMP URL</label><input id="xUrl" /></div>
+            <div class="field"><label for="xKey">X (Twitter) - Stream Key</label><input id="xKey" type="password" autocomplete="off" /></div>
+          </div>
+        </div>
+
+        <div class="settings-page" id="tab-advanced" role="tabpanel">
+          <div class="section-title">Avanzado</div>
+          <div class="form-grid">
+            <div class="field"><label for="encFfmpeg">Ruta del ejecutable ffmpeg</label><input id="encFfmpeg" /></div>
+          </div>
+          <p class="muted" style="font-size:11px;">Déjalo como «ffmpeg» si está en el PATH del sistema.</p>
+        </div>
+
+        <div class="controls settings-footer">
+          <button class="btn primary" id="btnSave">Guardar configuración</button>
+          <button class="btn" id="btnCancelSettings">Cancelar</button>
+          <span id="saveMsg" class="saveMsg" role="status" aria-live="polite"></span>
+        </div>
+      </div>
     </div>
   </section>
 

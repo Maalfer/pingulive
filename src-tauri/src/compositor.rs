@@ -625,6 +625,31 @@ impl Compositor {
         }
     }
 
+    pub fn update_source_transform(
+        &self,
+        scene_id: &str,
+        source_id: &str,
+        transform: &SourceTransform,
+    ) -> bool {
+        let Ok(mut snapshot) = self.active_scene_state.write() else {
+            return false;
+        };
+        if snapshot.scene.id != scene_id {
+            return false;
+        }
+        let Some(source) = snapshot
+            .scene
+            .sources
+            .iter_mut()
+            .find(|source| source.id == source_id)
+        else {
+            return false;
+        };
+        source.transform = transform.clone();
+        self.notify.notify_one();
+        true
+    }
+
     /// Synchronizes active scene, encoding dimensions, and source producers.
     pub async fn sync_config(&self, config: &AppConfig) {
         let canvas_size = config.encoding.parsed_resolution();
@@ -2359,6 +2384,24 @@ DP-9 (disabled)
         assert_eq!(compositor.portal_fps.load(Ordering::Relaxed), 30);
         compositor.set_recording_active(false);
         assert_eq!(compositor.portal_fps.load(Ordering::Relaxed), 55);
+    }
+
+    #[test]
+    fn updates_transform_for_active_scene_source() {
+        let config = AppConfig::default();
+        let compositor = Compositor::new(&config, ":0".to_string());
+        let transform = SourceTransform {
+            x: 0.25,
+            y: 0.5,
+            ..SourceTransform::default()
+        };
+
+        assert!(compositor.update_source_transform("scene-1", "source-1", &transform));
+        assert!(!compositor.update_source_transform("missing", "source-1", &transform));
+        assert_eq!(
+            compositor.active_scene_state.read().unwrap().scene.sources[0].transform,
+            transform
+        );
     }
 
     #[test]

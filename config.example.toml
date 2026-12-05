@@ -16,7 +16,10 @@ kind = "scene"
 url = "rtmp://127.0.0.1:1935/live/stream"
 
 [encoding]
+# Bitrate para directos.
 video_bitrate = "4500k"
+# Bitrate independiente para grabaciones locales.
+recording_video_bitrate = "12000k"
 audio_bitrate = "160k"
 resolution = "1280x720"
 fps = 30

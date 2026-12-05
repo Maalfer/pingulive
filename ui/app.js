@@ -19,7 +19,6 @@ let previewPort = 8787;
 let previewWanted = true;
 let streamRunning = false;
 let streamStartedAt = null;
-let recStartedAt = null;
 let previewStageRect = null;
 let workspacePreviewAvailable = false;
 let gizmoDragActive = false;
@@ -117,7 +116,6 @@ async function refreshStatus() {
     streamRunning = !!s.running;
     streamStartedAt = s.started_at ? new Date(s.started_at).getTime() : null;
 
-    $('pidBadge').textContent = 'ffmpeg: ' + (s.pid || '-');
     $('platforms').innerHTML = s.platforms.map(platformRow).join('');
     $('platforms').querySelectorAll('[data-toggle-platform]').forEach((btn) => {
       btn.onclick = () => togglePlatform(btn.dataset.togglePlatform);
@@ -170,7 +168,6 @@ function updateRecordingUI(recording) {
   const button = $('btnRecord');
   const status = $('recordingStatus');
   const path = $('recordingPath');
-  const recPill = $('recPill');
   const footerRec = $('footerRecState');
 
   button.dataset.running = String(recording.running);
@@ -183,18 +180,6 @@ function updateRecordingUI(recording) {
     menuRec.textContent = recording.running ? 'Detener grabación' : 'Iniciar grabación';
   }
 
-  recStartedAt = recording.started_at ? new Date(recording.started_at).getTime() : null;
-  if (recPill) {
-    if (recording.running) {
-      recPill.style.display = 'inline-block';
-      recPill.className = 'status-pill rec';
-      recPill.textContent = recStartedAt
-        ? '● REC ' + fmtDuration(Date.now() - recStartedAt)
-        : '● REC';
-    } else {
-      recPill.style.display = 'none';
-    }
-  }
   if (footerRec) {
     footerRec.textContent = recording.running ? '● Grabando' : '';
   }
@@ -247,7 +232,7 @@ async function loadConfig() {
     lastConfig = c;
     $('inputKind').value = c.input.kind || 'scene';
     $('inputUrl').value = c.input.url || '';
-    $('encRes').value = c.encoding.resolution || '1280x720';
+    syncResolutionSelect(c.encoding.resolution || '1280x720');
     $('encFps').value = c.encoding.fps || 30;
     $('captureFps').value = c.encoding.capture_fps || 60;
     $('transitionMs').value = c.transition_duration_ms || 250;
@@ -255,9 +240,12 @@ async function loadConfig() {
     $('recordingEncoder').value = c.encoding.recording_encoder || 'cpu';
     $('recordingFormat').value = c.encoding.recording_format || 'mp4';
     $('encVbr').value = c.encoding.video_bitrate || '4500k';
+    $('encRecVbr').value = c.encoding.recording_video_bitrate || '12000k';
     $('encAbr').value = c.encoding.audio_bitrate || '160k';
     $('encPreset').value = c.encoding.preset || 'veryfast';
+    if (!$('encPreset').value) $('encPreset').value = 'veryfast';
     $('encFfmpeg').value = c.encoding.ffmpeg_path || 'ffmpeg';
+    $('recDirInput').value = c.recordings_dir || '';
 
     $('twUrl').value = c.twitch.rtmp_url || '';
     $('ytUrl').value = c.youtube.rtmp_url || '';
@@ -294,19 +282,21 @@ async function saveConfig() {
     const payload = {
       input: { kind: $('inputKind').value, url: $('inputUrl').value },
       encoding: {
-        resolution: $('encRes').value.trim() || '1280x720',
+        resolution: currentResolutionValue() || '1280x720',
         fps: encFps,
         capture_fps: captureFps,
         stream_encoder: $('streamEncoder').value,
         recording_encoder: $('recordingEncoder').value,
         recording_format: $('recordingFormat').value,
         video_bitrate: $('encVbr').value.trim() || '4500k',
+        recording_video_bitrate: $('encRecVbr').value.trim() || '12000k',
         audio_bitrate: $('encAbr').value.trim() || '160k',
         preset: $('encPreset').value.trim() || 'veryfast',
         ffmpeg_path: $('encFfmpeg').value.trim() || 'ffmpeg',
       },
       transition: $('transitionSelect').value,
       transition_duration_ms: Number.parseInt($('transitionMs').value || '250', 10),
+      recordings_dir: $('recDirInput').value.trim(),
       twitch: {
         name: 'Twitch',
         enabled: lastConfig?.twitch.enabled ?? false,
@@ -328,6 +318,7 @@ async function saveConfig() {
     };
     const c = await invokeCmd('update_config', { payload });
     lastConfig = c;
+    $('recDirInput').value = c.recordings_dir || '';
     $('twKey').value = '';
     $('ytKey').value = '';
     $('xKey').value = '';
@@ -815,10 +806,6 @@ function renderScenes() {
     };
     list.appendChild(el);
   }
-  const active = currentScene();
-  if (active && $('previewSceneBadge')) {
-    $('previewSceneBadge').textContent = active.name;
-  }
 }
 
 function renderSources() {
@@ -1130,7 +1117,7 @@ async function loadScenes() {
 // ============================================================
 
 function updatePreviewOutputLabel() {
-  const resolution = lastConfig?.encoding?.resolution || $('encRes')?.value || '1280x720';
+  const resolution = lastConfig?.encoding?.resolution || currentResolutionValue() || '1280x720';
   const label = $('previewOutputLabel');
   if (label) label.textContent = `Salida · ${resolution}`;
 }
@@ -1245,6 +1232,7 @@ function renderGizmo() {
   let updateTimer = null;
   let updateInFlight = false;
   let pendingFinalUpdate = false;
+  let previewUpdatesAvailable = true;
   const snapTolerance = 12;
 
   const nearestSnap = (value, size, extent) => {
@@ -1267,7 +1255,7 @@ function renderGizmo() {
     updateTimer = setTimeout(() => {
       updateTimer = null;
       void sendUpdate(false);
-    }, 120);
+    }, 50);
   };
 
   const sendUpdate = async (persist) => {
@@ -1285,13 +1273,21 @@ function renderGizmo() {
       lastSent = snapshot;
       if (persist) scenesState = result;
     } catch (error) {
-      if (persist) console.error('No se pudo guardar la transformación de la fuente:', error);
+      if (persist || previewUpdatesAvailable) {
+        console.error(
+          persist
+            ? 'No se pudo guardar la transformación de la fuente:'
+            : 'No se pudo actualizar la vista de la fuente:',
+          error
+        );
+      }
+      if (!persist) previewUpdatesAvailable = false;
     } finally {
       updateInFlight = false;
       if (pendingFinalUpdate) {
         pendingFinalUpdate = false;
         void sendUpdate(true);
-      } else if (mode && transformChanged()) {
+      } else if (mode && previewUpdatesAvailable && transformChanged()) {
         scheduleUpdate();
       }
     }
@@ -1321,6 +1317,7 @@ function renderGizmo() {
     orig = { ...(src.transform || t) };
     live = { ...orig };
     lastSent = { ...orig };
+    previewUpdatesAvailable = true;
     gizmoDragActive = true;
     box.setPointerCapture(ev.pointerId);
   });
@@ -1400,14 +1397,11 @@ function syncPreviewStatus() {
   const scene = currentScene();
   const hasEnabled = !!scene && scene.sources.some((s) => s.enabled);
   const overlay = $('previewOverlay');
-  const status = $('previewStatus');
 
   if (!hasEnabled) {
     previewWanted = false;
     overlay.classList.remove('hidden');
     overlay.textContent = 'Sin fuentes activas en la escena';
-    status.textContent = 'Sin fuentes';
-    status.style.color = '#9aa6bd';
     return;
   }
 
@@ -1419,8 +1413,8 @@ function syncPreviewStatus() {
     active.enabled &&
     !(scenesState.portal_active_sources || []).includes(active.id)
   ) {
-    status.textContent = 'Ventana pendiente de selección';
-    status.style.color = '#ffcc66';
+    overlay.classList.remove('hidden');
+    overlay.textContent = 'Ventana pendiente de selección';
   }
 }
 
@@ -1479,7 +1473,6 @@ async function startPreviewLoop() {
   }
 
   const overlay = $('previewOverlay');
-  const status = $('previewStatus');
   let lastEtag = null;
   let lastWorkspaceEtag = null;
   let lastWorkspaceFetchAt = 0;
@@ -1544,10 +1537,6 @@ async function startPreviewLoop() {
             if (previewWanted) {
               await drawBlobToCanvas(blob);
               overlay.classList.add('hidden');
-              status.textContent = workspaceUnavailable
-                ? 'Vista previa exterior pausada; se muestra la salida.'
-                : `Vista previa activa (${Math.round(blob.size / 1024)} KB)`;
-              status.style.color = workspaceUnavailable ? '#ffcc66' : '#8ee6c8';
               okOnce = true;
               drawn = true;
             }
@@ -1559,8 +1548,6 @@ async function startPreviewLoop() {
             const b64 = await invokeCmd('get_preview_frame');
             await drawBase64ToCanvas(b64);
             overlay.classList.add('hidden');
-            status.textContent = 'Vista previa activa (IPC)';
-            status.style.color = '#8ee6c8';
             okOnce = true;
             drawn = true;
           } catch (_) {}
@@ -1748,8 +1735,53 @@ function closeActiveModal() {
   if (activeModal) closeModal(activeModal);
 }
 
+const RES_PRESET_VALUES = [
+  '3840x2160',
+  '2560x1440',
+  '1920x1080',
+  '1600x900',
+  '1366x768',
+  '1280x720',
+  '854x480',
+];
+
+function currentResolutionValue() {
+  if ($('encResSelect')?.value === '__custom') {
+    return $('encResCustom')?.value.trim() || '';
+  }
+  return $('encResSelect')?.value || '';
+}
+
+function syncResolutionSelect(resolution) {
+  const sel = $('encResSelect');
+  const wrap = $('encResCustomWrap');
+  const custom = $('encResCustom');
+  if (!sel) return;
+  const res = (resolution || '').trim();
+  if (RES_PRESET_VALUES.includes(res)) {
+    sel.value = res;
+    if (wrap) wrap.style.display = 'none';
+  } else {
+    sel.value = '__custom';
+    if (wrap) wrap.style.display = '';
+    if (custom) custom.value = res;
+  }
+}
+
+function activateSettingsTab(name) {
+  document.querySelectorAll('#settingsModal .settings-tab').forEach((b) => {
+    const on = b.dataset.tab === name;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', String(on));
+  });
+  document.querySelectorAll('#settingsModal .settings-page').forEach((p) => {
+    p.classList.toggle('active', p.id === 'tab-' + name);
+  });
+}
+
 function openSettings() {
   hideContextMenu();
+  activateSettingsTab('general');
   openModal('settingsModal', '#inputKind');
 }
 function closeSettings() {
@@ -1821,27 +1853,47 @@ $('btnRecord').onclick = async () => {
   }
 };
 
-$('btnOpenFolder').onclick = async () => {
-  const btn = $('btnOpenFolder');
+$('btnPickRecDir').onclick = async () => {
+  const btn = $('btnPickRecDir');
+  const msg = $('recDirMsg');
   btn.disabled = true;
+  msg.textContent = '';
   try {
     const chosen = await invokeCmd('choose_recordings_folder');
-    if (!chosen) return;
-    lastConfig = lastConfig || {};
-    lastConfig.recordings_dir = chosen;
-    const status = $('recordingStatus');
-    status.classList.remove('error');
-    const recording = $('btnRecord').dataset.running === 'true';
-    status.textContent = recording
-      ? 'La próxima grabación se guardará en ' + chosen
-      : 'Los vídeos se guardarán en ' + chosen;
+    if (chosen) {
+      $('recDirInput').value = chosen;
+      lastConfig = lastConfig || {};
+      lastConfig.recordings_dir = chosen;
+      $('recordingStatus').textContent =
+        'Los vídeos se guardarán en ' + recordingsDestinationLabel();
+    }
   } catch (e) {
-    alert(e?.message || String(e));
+    msg.textContent = 'Error: ' + (e?.message || String(e));
   } finally {
     btn.disabled = false;
   }
 };
+
+$('btnOpenRecDir').onclick = async () => {
+  const msg = $('recDirMsg');
+  msg.textContent = '';
+  try {
+    await invokeCmd('open_recordings_folder');
+  } catch (e) {
+    msg.textContent = 'Error: ' + (e?.message || String(e));
+  }
+};
 $('btnCloseSettings').onclick = closeSettings;
+$('btnCancelSettings').onclick = closeSettings;
+document.querySelectorAll('#settingsModal .settings-tab').forEach((b) => {
+  b.addEventListener('click', () => activateSettingsTab(b.dataset.tab));
+});
+$('encResSelect')?.addEventListener('change', () => {
+  const wrap = $('encResCustomWrap');
+  if (wrap) wrap.style.display = $('encResSelect').value === '__custom' ? '' : 'none';
+  updatePreviewOutputLabel();
+});
+$('encResCustom')?.addEventListener('input', updatePreviewOutputLabel);
 $('btnCloseAbout').onclick = closeAbout;
 $('btnCloseSourceProperties').onclick = closeSourceProperties;
 $('modalBackdrop').onclick = () => {

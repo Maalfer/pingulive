@@ -393,6 +393,8 @@ impl RecordingFormat {
 pub struct EncodingConfig {
     #[serde(default = "default_video_bitrate")]
     pub video_bitrate: String,
+    #[serde(default = "default_recording_video_bitrate")]
+    pub recording_video_bitrate: String,
     #[serde(default = "default_audio_bitrate")]
     pub audio_bitrate: String,
     #[serde(default = "default_resolution")]
@@ -420,6 +422,9 @@ pub struct EncodingConfig {
 fn default_video_bitrate() -> String {
     "4500k".to_string()
 }
+fn default_recording_video_bitrate() -> String {
+    "12000k".to_string()
+}
 fn default_audio_bitrate() -> String {
     "160k".to_string()
 }
@@ -443,6 +448,7 @@ impl Default for EncodingConfig {
     fn default() -> Self {
         Self {
             video_bitrate: default_video_bitrate(),
+            recording_video_bitrate: default_recording_video_bitrate(),
             audio_bitrate: default_audio_bitrate(),
             resolution: default_resolution(),
             fps: default_fps(),
@@ -857,6 +863,7 @@ mod tests {
         config.scenes[0].sources[0].settings.display = Some("DP-3".to_string());
         config.encoding.capture_fps = 24;
         config.encoding.recording_encoder = RecordingEncoder::Gpu;
+        config.encoding.recording_video_bitrate = "14000k".to_string();
         let path = std::env::temp_dir().join(format!("pingulive-config-{}.toml", now_ms()));
 
         config.save(&path).unwrap();
@@ -868,6 +875,7 @@ mod tests {
         );
         assert_eq!(loaded.encoding.capture_fps, 24);
         assert_eq!(loaded.encoding.recording_encoder, RecordingEncoder::Gpu);
+        assert_eq!(loaded.encoding.recording_video_bitrate, "14000k");
         std::fs::remove_file(path).unwrap();
     }
 

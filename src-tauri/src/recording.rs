@@ -1,6 +1,8 @@
 use crate::compositor::Compositor;
 use crate::config::{AppConfig, RecordingFormat};
-use crate::ffmpeg_proc::{configure_pipeline, spawn_managed_ffmpeg, ProcessController};
+use crate::ffmpeg_proc::{
+    configure_pipeline, spawn_managed_ffmpeg, PipelinePurpose, ProcessController,
+};
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -145,8 +147,13 @@ pub async fn build_recording_command(
 ) -> Result<(Command, bool)> {
     let mut cmd = Command::new(&config.encoding.ffmpeg_path);
     cmd.args(["-hide_banner", "-loglevel", "error"]);
-    let needs_stdin =
-        configure_pipeline(&mut cmd, config, config.encoding.recording_encoder).await?;
+    let needs_stdin = configure_pipeline(
+        &mut cmd,
+        config,
+        config.encoding.recording_encoder,
+        PipelinePurpose::Recording,
+    )
+    .await?;
 
     match config.encoding.recording_format {
         RecordingFormat::Mp4 => {
@@ -170,6 +177,25 @@ pub async fn build_recording_command(
 mod tests {
     use super::*;
     use crate::config::{AppConfig, RecordingEncoder};
+
+    #[tokio::test]
+    async fn recording_command_uses_recording_bitrate_without_low_latency_tune() {
+        let mut config = AppConfig::default();
+        config.input.kind = "test".to_string();
+        config.encoding.recording_video_bitrate = "14000k".to_string();
+        let output = std::env::temp_dir().join("pingulive-quality-test.mp4");
+
+        let (cmd, _) = build_recording_command(&config, &output).await.unwrap();
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let bitrate_index = args.iter().position(|arg| arg == "-b:v").unwrap();
+
+        assert_eq!(args[bitrate_index + 1], "14000k");
+        assert!(!args.iter().any(|arg| arg == "zerolatency"));
+    }
 
     #[tokio::test]
     #[ignore = "requires ffmpeg in PATH"]

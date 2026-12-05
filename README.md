@@ -81,6 +81,8 @@ La app lee/guarda `config.toml` (en el directorio de trabajo al ejecutar la app)
 cp config.example.toml config.toml
 ```
 
+El bitrate de los directos y el de las grabaciones locales se configuran por separado. Las grabaciones usan `12000k` por defecto para mejorar el detalle a 1080p; un bitrate mayor aumenta el tamaño de los archivos.
+
 ### Plataformas
 
 - **Twitch**: `rtmp_url` = `rtmp://live.twitch.tv/app` (o ingesta cercana) + tu stream key.

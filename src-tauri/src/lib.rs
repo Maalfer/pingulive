@@ -175,6 +175,7 @@ pub struct UpdateConfigPayload {
     pub audio: Option<AudioConfig>,
     pub transition: Option<TransitionKind>,
     pub transition_duration_ms: Option<u32>,
+    pub recordings_dir: Option<String>,
     pub twitch: Option<PublicPlatform>,
     pub youtube: Option<PublicPlatform>,
     pub twitter: Option<PublicPlatform>,
@@ -380,7 +381,7 @@ async fn pick_directory(initial: &std::path::Path) -> Result<Option<PathBuf>, St
         .accept_label("Seleccionar")
         .modal(true)
         .directory(true)
-        .current_folder(Some(initial))
+        .current_folder::<&std::path::Path>(Some(initial))
         .map_err(|e| format!("No se pudo preparar el selector de carpetas: {e}"))?
         .send()
         .await
@@ -536,6 +537,13 @@ async fn update_config(
         }
         if let Some(ms) = payload.transition_duration_ms {
             cfg.transition_duration_ms = ms.clamp(50, 2000);
+        }
+        if let Some(dir) = payload.recordings_dir {
+            let dir = dir.trim().to_string();
+            if !dir.is_empty() && !PathBuf::from(&dir).is_absolute() {
+                return Err("La carpeta de grabaciones debe ser una ruta absoluta.".to_string());
+            }
+            cfg.recordings_dir = dir;
         }
         apply_platform_update(&mut cfg.twitch, payload.twitch);
         apply_platform_update(&mut cfg.youtube, payload.youtube);
@@ -792,20 +800,13 @@ async fn preview_source_transform(
     payload: PreviewSourceTransformPayload,
 ) -> Result<(), String> {
     let transform = payload.transform.clamped();
-    let cfg_clone = {
-        let mut cfg = state.config.lock().await;
-        if !cfg.update_source(
-            &payload.scene_id,
-            &payload.source_id,
-            None,
-            Some(transform),
-            None,
-        ) {
-            return Err("Fuente no encontrada".to_string());
-        }
-        cfg.clone()
-    };
-    state.compositor.sync_config(&cfg_clone).await;
+    if !state.compositor.update_source_transform(
+        &payload.scene_id,
+        &payload.source_id,
+        &transform,
+    ) {
+        return Err("La fuente no pertenece a la escena activa".to_string());
+    }
     Ok(())
 }
 
@@ -1235,5 +1236,13 @@ mod tests {
             preferred_capture_target(&config, &targets).map(|target| target.id),
             Some("DP-3".to_string())
         );
+    }
+
+    #[test]
+    fn decodes_folder_file_uri() {
+        let path = uri_to_path("file:///home/mario/V%C3%ADdeos/Pingulive").unwrap();
+        assert_eq!(path, PathBuf::from("/home/mario/Vídeos/Pingulive"));
+        let windows = uri_to_path("file:///C:/Users/mario/Videos").unwrap();
+        assert_eq!(windows, PathBuf::from("C:/Users/mario/Videos"));
     }
 }

@@ -1,6 +1,8 @@
 use crate::compositor::Compositor;
 use crate::config::{AppConfig, PlatformConfig};
-use crate::ffmpeg_proc::{configure_pipeline, spawn_managed_ffmpeg, ProcessController};
+use crate::ffmpeg_proc::{
+    configure_pipeline, spawn_managed_ffmpeg, PipelinePurpose, ProcessController,
+};
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -176,7 +178,13 @@ pub async fn build_stream_command(
 ) -> Result<(Command, bool)> {
     let mut cmd = Command::new(&config.encoding.ffmpeg_path);
     cmd.args(["-hide_banner", "-loglevel", "warning"]);
-    let needs_stdin = configure_pipeline(&mut cmd, config, config.encoding.stream_encoder).await?;
+    let needs_stdin = configure_pipeline(
+        &mut cmd,
+        config,
+        config.encoding.stream_encoder,
+        PipelinePurpose::Stream,
+    )
+    .await?;
 
     if targets.len() == 1 {
         let url = targets[0].full_rtmp_url();
