@@ -7,10 +7,10 @@ Depends: libwebkit2gtk-4.1-0, libgtk-3-0
 Priority: optional
 Section: utils
 Filename: pool/main/p/pingulive-studio/pingulive-studio_0.1.0_amd64.deb
-Size: 8066556
-SHA256: 12982ee8f73d89cb0af59c7cda3c0ceb150fc4dba1b88a8b4e98ed5ffe8bca4f
-SHA1: 6bbfe8b011bacc2a333fea8164006d7124385f44
-MD5sum: 0c2aba7722e15c683578f2a15ef30463
+Size: 8066580
+SHA256: 92ee45bdf9065b480941cea224d843c771bc2f88c3c67a27a3cdc2df442bc282
+SHA1: 56b5faebe3163e9fc973635bf947d7dc8f8bcd90
+MD5sum: 3e1f5d432725cbde8755a38fb16f265e
 Description: Pingulive Studio - Multistreaming desktop app (Twitch, YouTube, X) built in Rust
  (none)
 
