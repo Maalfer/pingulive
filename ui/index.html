@@ -53,13 +53,20 @@
         <div class="preview-section">
           <div class="preview-wrap">
             <div class="preview-canvas" id="previewContainer">
-              <canvas id="previewWorkspaceCanvas" class="preview-workspace-canvas"></canvas>
-              <canvas id="previewCanvas" class="preview-output-canvas"></canvas>
-              <div id="previewOutputFrame" class="preview-output-frame">
-                <span id="previewOutputLabel" class="preview-output-label">Salida · 1280x720</span>
+              <div id="previewStage">
+                <canvas id="previewWorkspaceCanvas" class="preview-workspace-canvas"></canvas>
+                <canvas id="previewCanvas" class="preview-output-canvas"></canvas>
+                <div id="previewOutputFrame" class="preview-output-frame">
+                  <span id="previewOutputLabel" class="preview-output-label">Salida · 1280x720</span>
+                </div>
+                <div class="gizmo-layer" id="gizmoLayer"></div>
+                <div class="preview-overlay" id="previewOverlay">Sin señal de captura</div>
               </div>
-              <div class="gizmo-layer" id="gizmoLayer"></div>
-              <div class="preview-overlay" id="previewOverlay">Sin señal de captura</div>
+              <div class="preview-zoom-bar" role="toolbar" aria-label="Zoom de vista previa">
+                <button class="btn xs" id="btnZoomOut" type="button" title="Alejar">−</button>
+                <button class="btn xs" id="btnZoomFit" type="button" title="Ajustar a la ventana">Ajustar</button>
+                <button class="btn xs" id="btnZoomIn" type="button" title="Acercar">+</button>
+              </div>
             </div>
           </div>
         </div>
@@ -172,7 +179,8 @@
             <div class="recording-content">
               <button class="btn primary" id="btnQuickStream" aria-pressed="false">▶ Iniciar directo</button>
               <button class="btn primary" id="btnRecord" aria-pressed="false">● Iniciar grabación</button>
-              <div id="recordingStatus" class="recording-status" role="status" aria-live="polite">Los vídeos se guardarán en Vídeos/Pingulive.</div>
+              <button class="btn" id="btnOpenSettings" type="button">⚙ Ajustes</button>
+              <div id="recordingStatus" class="recording-status" role="status" aria-live="polite"></div>
               <div id="recordingPath" class="recording-status"></div>
             </div>
           </div>
@@ -455,6 +463,15 @@
           <button class="btn xs primary" id="btnApplyColor">Aplicar color</button>
           <button class="btn xs" id="btnApplyTestBars">Barras SMPTE</button>
         </div>
+      </div>
+
+      <div id="browserSourceProps" style="display:none;margin-top:6px;">
+        <label for="browserUrlInput">URL de la página web</label>
+        <div class="prop-row">
+          <input id="browserUrlInput" type="text" placeholder="https://www.twitch.tv" />
+          <button class="btn xs primary" id="btnApplyBrowser">Aplicar</button>
+        </div>
+        <div class="muted" style="font-size:10px;margin-top:4px;">Requiere Chrome, Edge o Chromium instalado.</div>
       </div>
     </div>
   </section>

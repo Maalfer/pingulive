@@ -1,3 +1,4 @@
+use crate::browser_source;
 use crate::config::{AppConfig, FitMode, Scene, Source, SourceTransform, TransitionKind};
 use crate::window_capture::{self, CaptureHandle, CaptureKind, CaptureRequest, RawVideoFrame};
 use anyhow::{anyhow, Context, Result};
@@ -314,6 +315,7 @@ struct ProducerSignature {
     color: Option<String>,
     bg_color: Option<String>,
     loop_media: Option<bool>,
+    url: Option<String>,
     canvas_size: (u32, u32),
 }
 
@@ -329,6 +331,7 @@ impl ProducerSignature {
             color: source.settings.color.clone(),
             bg_color: source.settings.bg_color.clone(),
             loop_media: source.settings.loop_media,
+            url: source.settings.url.clone(),
             canvas_size,
         }
     }
@@ -383,7 +386,7 @@ struct TransitionState {
 }
 
 struct CompositorSnapshot {
-    scene: Scene,
+    scene: Arc<Scene>,
     canvas_size: (u32, u32),
     transition: Option<TransitionState>,
     last_frame: Option<RawVideoFrame>,
@@ -398,13 +401,14 @@ pub struct Compositor {
     jpeg_tx: watch::Sender<Bytes>,
     _jpeg_keeper: Arc<watch::Receiver<Bytes>>,
     jpeg_cache: Arc<std::sync::Mutex<(u64, Bytes)>>,
-    workspace_jpeg_cache: Arc<std::sync::Mutex<(u64, Bytes)>>,
+    workspace_jpeg_cache: Arc<std::sync::Mutex<(u64, Bytes, u64)>>,
     stream_fps: Arc<AtomicU32>,
     capture_fps: Arc<AtomicU32>,
     portal_fps: Arc<AtomicU32>,
     stream_active: Arc<AtomicBool>,
     recording_active: Arc<AtomicBool>,
     last_preview_demand_ms: Arc<AtomicU64>,
+    last_transform_ms: Arc<AtomicU64>,
     active_mjpeg_clients: Arc<AtomicU32>,
     portal_active_sources: Arc<RwLock<HashSet<String>>>,
     notify: Arc<Notify>,
@@ -426,7 +430,7 @@ impl Compositor {
         Self {
             producers: Arc::new(Mutex::new(HashMap::new())),
             active_scene_state: Arc::new(RwLock::new(CompositorSnapshot {
-                scene,
+                scene: Arc::new(scene),
                 canvas_size,
                 transition: None,
                 last_frame: None,
@@ -436,13 +440,14 @@ impl Compositor {
             jpeg_tx,
             _jpeg_keeper: Arc::new(jpeg_rx),
             jpeg_cache: Arc::new(std::sync::Mutex::new((0, Bytes::new()))),
-            workspace_jpeg_cache: Arc::new(std::sync::Mutex::new((0, Bytes::new()))),
+            workspace_jpeg_cache: Arc::new(std::sync::Mutex::new((0, Bytes::new(), 0))),
             stream_fps: Arc::new(AtomicU32::new(config.encoding.clamped_fps())),
             capture_fps: Arc::new(AtomicU32::new(config.encoding.clamped_capture_fps())),
             portal_fps: Arc::new(AtomicU32::new(config.encoding.clamped_capture_fps())),
             stream_active: Arc::new(AtomicBool::new(false)),
             recording_active: Arc::new(AtomicBool::new(false)),
             last_preview_demand_ms: Arc::new(AtomicU64::new(now_epoch_ms())),
+            last_transform_ms: Arc::new(AtomicU64::new(0)),
             active_mjpeg_clients: Arc::new(AtomicU32::new(0)),
             portal_active_sources: Arc::new(RwLock::new(HashSet::new())),
             notify: Arc::new(Notify::new()),
@@ -551,6 +556,11 @@ impl Compositor {
             if cache.0 == output.seq && !cache.1.is_empty() {
                 return Some((cache.0, cache.1.clone(), stage_rect));
             }
+            // Throttle re-compositing the workspace: it re-blits every source,
+            // so cap it at ~8 fps and serve the previous frame in between.
+            if !cache.1.is_empty() && now_epoch_ms().saturating_sub(cache.2) < 120 {
+                return Some((cache.0, cache.1.clone(), stage_rect));
+            }
         }
 
         let scene = self.active_scene_state.read().ok()?.scene.clone();
@@ -602,7 +612,7 @@ impl Compositor {
         let encoded = encode_preview_jpeg(&workspace_frame).ok()?;
         let bytes = Bytes::from(encoded);
         if let Ok(mut cache) = self.workspace_jpeg_cache.lock() {
-            *cache = (output.seq, bytes.clone());
+            *cache = (output.seq, bytes.clone(), now_epoch_ms());
         }
         Some((output.seq, bytes, stage_rect))
     }
@@ -616,6 +626,14 @@ impl Compositor {
     }
 
     pub fn current_target_fps(&self) -> u32 {
+        let last_transform = self.last_transform_ms.load(Ordering::Relaxed);
+        if last_transform != 0
+            && now_epoch_ms().saturating_sub(last_transform) <= 400
+        {
+            // Boost frame rate during gizmo drags so transform updates land
+            // on the very next frame instead of waiting a full frame budget.
+            return 60;
+        }
         if self.stream_active.load(Ordering::Relaxed)
             || self.recording_active.load(Ordering::Relaxed)
         {
@@ -634,11 +652,11 @@ impl Compositor {
         let Ok(mut snapshot) = self.active_scene_state.write() else {
             return false;
         };
-        if snapshot.scene.id != scene_id {
+        let scene = Arc::make_mut(&mut snapshot.scene);
+        if scene.id != scene_id {
             return false;
         }
-        let Some(source) = snapshot
-            .scene
+        let Some(source) = scene
             .sources
             .iter_mut()
             .find(|source| source.id == source_id)
@@ -646,6 +664,8 @@ impl Compositor {
             return false;
         };
         source.transform = transform.clone();
+        self.last_transform_ms
+            .store(now_epoch_ms(), Ordering::Relaxed);
         self.notify.notify_one();
         true
     }
@@ -685,7 +705,7 @@ impl Compositor {
                     });
                 }
             }
-            snap.scene = new_scene.clone();
+            snap.scene = Arc::new(new_scene.clone());
             snap.canvas_size = canvas_size;
         }
 
@@ -933,6 +953,18 @@ impl Compositor {
                 });
                 ProducerBackend::Task { cancelled, handle }
             }
+            "browser" => {
+                let url = source
+                    .settings
+                    .url
+                    .clone()
+                    .filter(|u| !u.trim().is_empty())
+                    .unwrap_or_else(|| "about:blank".to_string());
+                let handle = tokio::spawn(async move {
+                    browser_source::run(slot_clone, url, cancel_clone).await;
+                });
+                ProducerBackend::Task { cancelled, handle }
+            }
             "color" => {
                 let color_spec = source.settings.color.as_deref().unwrap_or("#1d2230");
                 let frame = if color_spec.eq_ignore_ascii_case("test") {
@@ -1072,7 +1104,6 @@ impl Compositor {
 
     pub async fn run_loop(&self) {
         let mut seq: u64 = 1;
-        let mut canvas_buf: Vec<u8> = Vec::new();
         let mut fade_buf: Vec<u8> = Vec::new();
 
         loop {
@@ -1127,11 +1158,12 @@ impl Compositor {
 
             let (cw, ch) = canvas_size;
             let expected_len = cw as usize * ch as usize * 4;
-            if canvas_buf.len() != expected_len {
-                canvas_buf.resize(expected_len, 0);
-            }
+            let mut frame_buf: Vec<u8> = Vec::with_capacity(expected_len);
+            // SAFETY: the opaque background fill below writes every byte before
+            // the buffer is read or shared, so the uninitialized tail is never observed.
+            unsafe { frame_buf.set_len(expected_len) };
             // Clear to opaque black background
-            for px in canvas_buf.chunks_exact_mut(4) {
+            for px in frame_buf.chunks_exact_mut(4) {
                 px[0] = 5;
                 px[1] = 7;
                 px[2] = 12;
@@ -1142,21 +1174,21 @@ impl Compositor {
                 let Some(frame) = maybe_frame else {
                     continue;
                 };
-                blit_source(&mut canvas_buf, cw, ch, frame, &source.transform);
+                blit_source(&mut frame_buf, cw, ch, frame, &source.transform);
             }
 
             if let Some((from_frame, progress)) = transition_info {
                 if fade_buf.len() != expected_len {
                     fade_buf.resize(expected_len, 0);
                 }
-                blend_frames(&from_frame, &canvas_buf, cw, ch, progress, &mut fade_buf);
-                canvas_buf.copy_from_slice(&fade_buf);
+                blend_frames(&from_frame, &frame_buf, cw, ch, progress, &mut fade_buf);
+                frame_buf.copy_from_slice(&fade_buf);
             }
 
             let out_frame = RawVideoFrame {
                 width: cw,
                 height: ch,
-                data: Arc::new(canvas_buf.clone()),
+                data: Arc::new(frame_buf),
             };
             {
                 let mut snap = self.active_scene_state.write().unwrap();
@@ -1212,9 +1244,7 @@ pub fn encode_preview_jpeg(frame: &RawVideoFrame) -> Result<Vec<u8>> {
     } else {
         let mut rgb = Vec::with_capacity(frame.width as usize * frame.height as usize * 3);
         for px in frame.data.chunks_exact(4) {
-            rgb.push(px[0]);
-            rgb.push(px[1]);
-            rgb.push(px[2]);
+            rgb.extend_from_slice(&px[..3]);
         }
         rgb
     };
@@ -1252,9 +1282,7 @@ fn downsample_rgba_to_rgb(frame: &RawVideoFrame, tw: u32, th: u32) -> Vec<u8> {
         for dx in 0..tw as usize {
             let sx = ((dx * x_step) >> 16).min(sw - 1);
             let idx = row_off + sx * 4;
-            out.push(src[idx]);
-            out.push(src[idx + 1]);
-            out.push(src[idx + 2]);
+            out.extend_from_slice(&src[idx..idx + 3]);
         }
     }
     out
@@ -1378,6 +1406,40 @@ pub fn blit_source(
     let x_step = ((sw as u64) << 16) / dw as u64;
     let y_step = ((sh as u64) << 16) / dh as u64;
     let cw_usize = canvas_w as usize;
+    let op_full = opacity_u8 == 255;
+
+    // Fast path: 1:1 pixel mapping at full opacity — each destination pixel
+    // maps to exactly one source pixel, so rows can be memcpy'd when opaque.
+    if op_full && x_step == 65536 && y_step == 65536 {
+        for cy in start_y..end_y {
+            let sy = (cy - dy) as usize;
+            let count = (end_x - start_x) as usize;
+            let src_off = (sy * sw + (start_x - dx) as usize) * 4;
+            let dst_off = (cy as usize * cw_usize + start_x as usize) * 4;
+            let src_seg = &src.data[src_off..src_off + count * 4];
+            let dst_seg = &mut canvas[dst_off..dst_off + count * 4];
+            if src_seg.iter().skip(3).step_by(4).all(|&a| a == 255) {
+                dst_seg.copy_from_slice(src_seg);
+                continue;
+            }
+            for (d, s) in dst_seg.chunks_exact_mut(4).zip(src_seg.chunks_exact(4)) {
+                let sa = s[3] as u32;
+                if sa == 255 {
+                    d[0] = s[0];
+                    d[1] = s[1];
+                    d[2] = s[2];
+                    d[3] = 255;
+                } else if sa != 0 {
+                    let inv = 255 - sa;
+                    d[0] = ((s[0] as u32 * sa + d[0] as u32 * inv) / 255) as u8;
+                    d[1] = ((s[1] as u32 * sa + d[1] as u32 * inv) / 255) as u8;
+                    d[2] = ((s[2] as u32 * sa + d[2] as u32 * inv) / 255) as u8;
+                    d[3] = 255;
+                }
+            }
+        }
+        return;
+    }
 
     for cy in start_y..end_y {
         let rel_y = (cy - dy) as u64;
@@ -1391,7 +1453,11 @@ pub fn blit_source(
             let si = src_row_base + sx * 4;
             let di = dst_row_base + cx as usize * 4;
 
-            let sa = (src.data[si + 3] as u32 * opacity_u8) / 255;
+            let sa = if op_full {
+                src.data[si + 3] as u32
+            } else {
+                (src.data[si + 3] as u32 * opacity_u8) / 255
+            };
             if sa == 0 {
                 continue;
             }

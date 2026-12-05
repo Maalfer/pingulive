@@ -355,12 +355,18 @@ pub async fn configure_pipeline(
         PipelinePurpose::Recording => &config.encoding.recording_video_bitrate,
     };
     let bufsize = double_bitrate(bitrate);
+    // For recordings allow bitrate peaks up to the VBV buffer so complex
+    // scenes keep quality; streaming stays at a strict CBR for ingest.
+    let maxrate = match purpose {
+        PipelinePurpose::Stream => bitrate.to_string(),
+        PipelinePurpose::Recording => bufsize.clone(),
+    };
 
     cmd.args([
         "-b:v",
         bitrate,
         "-maxrate",
-        bitrate,
+        &maxrate,
         "-bufsize",
         &bufsize,
         "-g",

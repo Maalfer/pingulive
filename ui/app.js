@@ -22,7 +22,6 @@ let streamStartedAt = null;
 let previewStageRect = null;
 let workspacePreviewAvailable = false;
 let gizmoDragActive = false;
-let gizmoUpdateQueue = Promise.resolve();
 let activeModal = null;
 let modalReturnFocus = null;
 let contextMenuReturnFocus = null;
@@ -66,12 +65,6 @@ function currentSource() {
   const scene = currentScene();
   if (!scene) return null;
   return scene.sources.find((s) => s.id === selectedSourceId) || null;
-}
-
-function enqueueGizmoUpdate(command, payload) {
-  const pending = gizmoUpdateQueue.then(() => invokeCmd(command, { payload }));
-  gizmoUpdateQueue = pending.then(() => undefined, () => undefined);
-  return pending;
 }
 
 // ============================================================
@@ -158,11 +151,6 @@ async function refreshStatus() {
   }
 }
 
-function recordingsDestinationLabel() {
-  const dir = (lastConfig?.recordings_dir || '').trim();
-  return dir || 'Vídeos/Pingulive';
-}
-
 function updateRecordingUI(recording) {
   if (!recording) return;
   const button = $('btnRecord');
@@ -191,7 +179,7 @@ function updateRecordingUI(recording) {
       ? 'Grabando escena en disco…'
       : recording.output_path
         ? 'Grabación finalizada.'
-        : 'Los vídeos se guardarán en ' + recordingsDestinationLabel();
+        : '';
   if (status.textContent !== statusText) status.textContent = statusText;
   const pathText = recording.output_path
     ? (recording.running ? 'Guardando en: ' : 'Archivo: ') + recording.output_path
@@ -760,6 +748,7 @@ const KIND_LABELS = {
   media: 'vídeo',
   text: 'texto',
   color: 'fondo',
+  browser: 'navegador',
 };
 
 function renderScenes() {
@@ -842,6 +831,7 @@ function renderSources() {
           <span>${escapeHtml(src.name)}</span>
         </button>
         <button class="eye ${src.enabled ? '' : 'off'}" type="button" title="${src.enabled ? 'Ocultar' : 'Mostrar'} ${escapeHtml(src.name)}" aria-label="Visibilidad de ${escapeHtml(src.name)}" aria-pressed="${src.enabled}">${src.enabled ? '👁' : '🚫'}</button>
+        <button class="lock ${src.settings?.locked ? 'on' : ''}" type="button" title="${src.settings?.locked ? 'Desbloquear posición' : 'Fijar posición'} ${escapeHtml(src.name)}" aria-label="Bloqueo de posición de ${escapeHtml(src.name)}" aria-pressed="${!!src.settings?.locked}">${src.settings?.locked ? '🔒' : '🔓'}</button>
       </div>
       <span class="meta">${escapeHtml(kindLabel)}</span>`;
     const selectButton = el.querySelector('.source-select');
@@ -860,7 +850,7 @@ function renderSources() {
       syncPreviewStatus();
     };
     el.ondblclick = (ev) => {
-      if (ev.target.closest('.eye')) return;
+      if (ev.target.closest('.eye') || ev.target.closest('.lock')) return;
       renameSourcePrompt(scene, src);
     };
     const showSourceMenu = (x, y) => {
@@ -904,6 +894,17 @@ function renderSources() {
         alert(e.message || e);
       }
     };
+    el.querySelector('.lock').onclick = async (ev) => {
+      ev.stopPropagation();
+      try {
+        await saveSourcePatch(scene, src, {
+          settings: { ...(src.settings || {}), locked: !src.settings?.locked },
+        });
+        renderSources();
+      } catch (e) {
+        alert(e.message || e);
+      }
+    };
     list.appendChild(el);
   }
   updateSourceProps();
@@ -921,6 +922,7 @@ function updateSourceProps() {
     'mediaSourceProps',
     'textSourceProps',
     'colorSourceProps',
+    'browserSourceProps',
   ];
   sections.forEach((id) => ($(id).style.display = 'none'));
 
@@ -1020,6 +1022,9 @@ function updateSourceProps() {
   } else if (src.kind === 'color') {
     $('colorSourceProps').style.display = 'block';
     $('colorPickerInput').value = s.color && s.color.startsWith('#') ? s.color : '#1d2230';
+  } else if (src.kind === 'browser') {
+    $('browserSourceProps').style.display = 'block';
+    $('browserUrlInput').value = s.url || '';
   }
 }
 
@@ -1122,27 +1127,74 @@ function updatePreviewOutputLabel() {
   if (label) label.textContent = `Salida · ${resolution}`;
 }
 
-function updatePreviewLayout() {
+// ============================================================
+// Preview zoom & pan
+// ============================================================
+
+let previewZoom = 1;
+let previewPan = { x: 0, y: 0 };
+const PREVIEW_ZOOM_MIN = 0.5;
+const PREVIEW_ZOOM_MAX = 8;
+
+function applyPreviewZoom() {
+  const stage = $('previewStage');
+  if (!stage) return;
+  stage.style.transform = `translate(${previewPan.x}px, ${previewPan.y}px) scale(${previewZoom})`;
+}
+
+function setPreviewZoom(next, anchorX, anchorY) {
   const container = $('previewContainer');
+  const clamped = Math.min(PREVIEW_ZOOM_MAX, Math.max(PREVIEW_ZOOM_MIN, next));
+  if (!container || clamped === previewZoom) {
+    previewZoom = clamped;
+    applyPreviewZoom();
+    return;
+  }
+  const rect = container.getBoundingClientRect();
+  const px = anchorX ?? rect.width / 2;
+  const py = anchorY ?? rect.height / 2;
+  const k = clamped / previewZoom;
+  previewPan.x = px - k * (px - previewPan.x);
+  previewPan.y = py - k * (py - previewPan.y);
+  previewZoom = clamped;
+  applyPreviewZoom();
+}
+
+function resetPreviewZoom() {
+  previewZoom = 1;
+  previewPan = { x: 0, y: 0 };
+  applyPreviewZoom();
+}
+
+function updatePreviewLayout() {
+  const stage = $('previewStage');
   const outputCanvas = $('previewCanvas');
   const workspaceCanvas = $('previewWorkspaceCanvas');
   const frame = $('previewOutputFrame');
-  if (!container || !outputCanvas || !frame) return;
+  if (!stage || !outputCanvas || !frame) return;
 
-  const containerRect = container.getBoundingClientRect();
   let stageRect;
   if (workspacePreviewAvailable && workspaceCanvas?.width && workspaceCanvas?.height) {
     workspaceCanvas.style.display = 'block';
-    const workspaceRect = workspaceCanvas.getBoundingClientRect();
+    workspaceCanvas.style.left = '50%';
+    workspaceCanvas.style.top = '50%';
+    workspaceCanvas.style.transform = 'translate(-50%, -50%)';
+    const workspaceWidth = workspaceCanvas.offsetWidth;
+    const workspaceHeight = workspaceCanvas.offsetHeight;
+    const workspaceLeft = (stage.clientWidth - workspaceWidth) / 2;
+    const workspaceTop = (stage.clientHeight - workspaceHeight) / 2;
+    workspaceCanvas.style.left = `${workspaceLeft}px`;
+    workspaceCanvas.style.top = `${workspaceTop}px`;
+    workspaceCanvas.style.transform = 'none';
     const [x, y, width, height] = previewStageRect || [1 / 7, 1 / 7, 5 / 7, 5 / 7];
     stageRect = {
-      left: workspaceRect.left + x * workspaceRect.width,
-      top: workspaceRect.top + y * workspaceRect.height,
-      width: width * workspaceRect.width,
-      height: height * workspaceRect.height,
+      left: workspaceLeft + x * workspaceWidth,
+      top: workspaceTop + y * workspaceHeight,
+      width: width * workspaceWidth,
+      height: height * workspaceHeight,
     };
-    outputCanvas.style.left = `${stageRect.left - containerRect.left}px`;
-    outputCanvas.style.top = `${stageRect.top - containerRect.top}px`;
+    outputCanvas.style.left = `${stageRect.left}px`;
+    outputCanvas.style.top = `${stageRect.top}px`;
     outputCanvas.style.width = `${stageRect.width}px`;
     outputCanvas.style.height = `${stageRect.height}px`;
     outputCanvas.style.maxWidth = 'none';
@@ -1157,34 +1209,38 @@ function updatePreviewLayout() {
     outputCanvas.style.maxWidth = '100%';
     outputCanvas.style.maxHeight = '100%';
     outputCanvas.style.transform = 'translate(-50%, -50%)';
-    const canvasRect = outputCanvas.getBoundingClientRect();
+    const canvasWidth = outputCanvas.offsetWidth;
+    const canvasHeight = outputCanvas.offsetHeight;
+    const canvasLeft = (stage.clientWidth - canvasWidth) / 2;
+    const canvasTop = (stage.clientHeight - canvasHeight) / 2;
+    outputCanvas.style.left = `${canvasLeft}px`;
+    outputCanvas.style.top = `${canvasTop}px`;
+    outputCanvas.style.transform = 'none';
     stageRect = {
-      left: canvasRect.left,
-      top: canvasRect.top,
-      width: canvasRect.width,
-      height: canvasRect.height,
+      left: canvasLeft,
+      top: canvasTop,
+      width: canvasWidth,
+      height: canvasHeight,
     };
   }
 
-  frame.style.left = `${stageRect.left - containerRect.left}px`;
-  frame.style.top = `${stageRect.top - containerRect.top}px`;
+  frame.style.left = `${stageRect.left}px`;
+  frame.style.top = `${stageRect.top}px`;
   frame.style.width = `${stageRect.width}px`;
   frame.style.height = `${stageRect.height}px`;
   renderGizmo();
 }
 
 function getCanvasDisplayRect() {
-  const canvas = $('previewCanvas');
+  const frame = $('previewOutputFrame');
   const layer = $('gizmoLayer');
-  if (!canvas || !layer) return null;
-  const canvasRect = canvas.getBoundingClientRect();
-  const layerRect = layer.getBoundingClientRect();
-  if (canvasRect.width <= 0 || canvasRect.height <= 0) return null;
+  if (!frame || !layer) return null;
+  if (frame.offsetWidth <= 0 || frame.offsetHeight <= 0) return null;
   return {
-    left: canvasRect.left - layerRect.left,
-    top: canvasRect.top - layerRect.top,
-    width: canvasRect.width,
-    height: canvasRect.height,
+    left: frame.offsetLeft - layer.offsetLeft,
+    top: frame.offsetTop - layer.offsetTop,
+    width: frame.offsetWidth,
+    height: frame.offsetHeight,
   };
 }
 
@@ -1202,7 +1258,7 @@ function renderGizmo() {
   layer.innerHTML = '';
   const src = currentSource();
   const scene = currentScene();
-  if (!src || !scene || !src.enabled) return;
+  if (!src || !scene || !src.enabled || src.settings?.locked) return;
   const rect = getCanvasDisplayRect();
   if (!rect || rect.width < 10 || rect.height < 10) return;
 
@@ -1226,13 +1282,13 @@ function renderGizmo() {
   let mode = null;
   let startX = 0;
   let startY = 0;
+  let dragZoom = 1;
   let orig = { ...t };
   let live = { ...t };
-  let lastSent = { ...t };
-  let updateTimer = null;
-  let updateInFlight = false;
-  let pendingFinalUpdate = false;
   let previewUpdatesAvailable = true;
+  let gizmoChannelBusy = false;
+  let gizmoPreviewPayload = null;
+  let gizmoPersistPayload = null;
   const snapTolerance = 12;
 
   const nearestSnap = (value, size, extent) => {
@@ -1247,64 +1303,53 @@ function renderGizmo() {
     return nearest;
   };
 
-  const transformChanged = () =>
-    ['x', 'y', 'width', 'height'].some((key) => Math.abs(live[key] - lastSent[key]) > 0.0001);
-
-  const scheduleUpdate = () => {
-    if (updateTimer || updateInFlight) return;
-    updateTimer = setTimeout(() => {
-      updateTimer = null;
-      void sendUpdate(false);
-    }, 50);
+  // Canal único y serializado: los previews se coalescen (solo se envía el
+  // último transform) para que la grabación siga al cursor sin backlog.
+  const gizmoPump = async () => {
+    if (gizmoChannelBusy) return;
+    gizmoChannelBusy = true;
+    try {
+      while (gizmoPersistPayload || (previewUpdatesAvailable && gizmoPreviewPayload)) {
+        if (gizmoPersistPayload) {
+          const payload = gizmoPersistPayload;
+          gizmoPersistPayload = null;
+          gizmoPreviewPayload = null;
+          try {
+            scenesState = await invokeCmd('update_source', { payload });
+          } catch (error) {
+            console.error('No se pudo guardar la transformación de la fuente:', error);
+          }
+          continue;
+        }
+        const payload = gizmoPreviewPayload;
+        gizmoPreviewPayload = null;
+        try {
+          await invokeCmd('preview_source_transform', { payload });
+        } catch (error) {
+          console.error('No se pudo actualizar la vista de la fuente:', error);
+          previewUpdatesAvailable = false;
+          gizmoPreviewPayload = null;
+        }
+      }
+    } finally {
+      gizmoChannelBusy = false;
+    }
   };
 
-  const sendUpdate = async (persist) => {
-    if (updateInFlight) {
-      if (persist) pendingFinalUpdate = true;
-      return;
-    }
-    updateInFlight = true;
+  const sendUpdate = (persist) => {
     const snapshot = { ...live };
-    try {
-      const result = await enqueueGizmoUpdate(
-        persist ? 'update_source' : 'preview_source_transform',
-        { scene_id: scene.id, source_id: src.id, transform: snapshot }
-      );
-      lastSent = snapshot;
-      if (persist) scenesState = result;
-    } catch (error) {
-      if (persist || previewUpdatesAvailable) {
-        console.error(
-          persist
-            ? 'No se pudo guardar la transformación de la fuente:'
-            : 'No se pudo actualizar la vista de la fuente:',
-          error
-        );
-      }
-      if (!persist) previewUpdatesAvailable = false;
-    } finally {
-      updateInFlight = false;
-      if (pendingFinalUpdate) {
-        pendingFinalUpdate = false;
-        void sendUpdate(true);
-      } else if (mode && previewUpdatesAvailable && transformChanged()) {
-        scheduleUpdate();
-      }
+    const payload = { scene_id: scene.id, source_id: src.id, transform: snapshot };
+    if (persist) {
+      gizmoPersistPayload = payload;
+    } else {
+      if (!previewUpdatesAvailable) return;
+      gizmoPreviewPayload = payload;
     }
+    void gizmoPump();
   };
 
   const commit = (finalSave) => {
-    if (finalSave) {
-      clearTimeout(updateTimer);
-      updateTimer = null;
-      if (updateInFlight) {
-        pendingFinalUpdate = true;
-      } else {
-        void sendUpdate(true);
-      }
-    } else if (!updateTimer && !updateInFlight) {
-      scheduleUpdate();
-    }
+    if (finalSave) void sendUpdate(true);
   };
 
   box.addEventListener('pointerdown', (ev) => {
@@ -1314,9 +1359,9 @@ function renderGizmo() {
     mode = ev.target === handle ? 'resize' : 'move';
     startX = ev.clientX;
     startY = ev.clientY;
+    dragZoom = previewZoom;
     orig = { ...(src.transform || t) };
     live = { ...orig };
-    lastSent = { ...orig };
     previewUpdatesAvailable = true;
     gizmoDragActive = true;
     box.setPointerCapture(ev.pointerId);
@@ -1324,13 +1369,15 @@ function renderGizmo() {
 
   box.addEventListener('pointermove', (ev) => {
     if (!mode) return;
-    const dx = (ev.clientX - startX) / rect.width;
-    const dy = (ev.clientY - startY) / rect.height;
+    const displayWidth = rect.width * dragZoom;
+    const displayHeight = rect.height * dragZoom;
+    const dx = (ev.clientX - startX) / displayWidth;
+    const dy = (ev.clientY - startY) / displayHeight;
     if (mode === 'move') {
       const x = Math.max(-0.5, Math.min(1.2, orig.x + dx));
       const y = Math.max(-0.5, Math.min(1.2, orig.y + dy));
-      const snapX = nearestSnap(x, orig.width, rect.width);
-      const snapY = nearestSnap(y, orig.height, rect.height);
+      const snapX = nearestSnap(x, orig.width, displayWidth);
+      const snapY = nearestSnap(y, orig.height, displayHeight);
       live.x = snapX?.value ?? x;
       live.y = snapY?.value ?? y;
       box.style.left = rect.left + live.x * rect.width + 'px';
@@ -1349,11 +1396,11 @@ function renderGizmo() {
       const resizeSnaps = [
         {
           scale: (1 - orig.x) / baseWidth,
-          distance: Math.abs((1 - orig.x) - baseWidth * scale) * rect.width,
+          distance: Math.abs((1 - orig.x) - baseWidth * scale) * displayWidth,
         },
         {
           scale: (1 - orig.y) / baseHeight,
-          distance: Math.abs((1 - orig.y) - baseHeight * scale) * rect.height,
+          distance: Math.abs((1 - orig.y) - baseHeight * scale) * displayHeight,
         },
       ]
         .filter((snap) => snap.scale >= minScale && snap.scale <= maxScale && snap.distance <= snapTolerance)
@@ -1366,7 +1413,7 @@ function renderGizmo() {
       box.classList.toggle('gizmo-snapped', resizeSnaps.length > 0);
     }
     src.transform = { ...live };
-    commit(false);
+    sendUpdate(false);
   });
 
   const endDrag = () => {
@@ -1388,6 +1435,51 @@ if (typeof ResizeObserver !== 'undefined') {
   previewResizeObserver.observe($('previewContainer'));
 }
 window.addEventListener('resize', updatePreviewLayout);
+
+// Preview zoom controls & drag-pan
+$('btnZoomIn').onclick = () => setPreviewZoom(previewZoom * 1.25);
+$('btnZoomOut').onclick = () => setPreviewZoom(previewZoom / 1.25);
+$('btnZoomFit').onclick = resetPreviewZoom;
+
+(function setupPreviewPan() {
+  const container = $('previewContainer');
+  if (!container) return;
+  let panStart = null;
+  container.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0) return;
+    if (ev.target.closest('.gizmo-box') || ev.target.closest('.preview-zoom-bar')) return;
+    panStart = { x: ev.clientX, y: ev.clientY, panX: previewPan.x, panY: previewPan.y };
+    container.classList.add('panning');
+    container.setPointerCapture(ev.pointerId);
+  });
+  container.addEventListener('pointermove', (ev) => {
+    if (!panStart) return;
+    previewPan.x = panStart.panX + (ev.clientX - panStart.x);
+    previewPan.y = panStart.panY + (ev.clientY - panStart.y);
+    applyPreviewZoom();
+  });
+  const endPan = () => {
+    if (!panStart) return;
+    panStart = null;
+    container.classList.remove('panning');
+  };
+  container.addEventListener('pointerup', endPan);
+  container.addEventListener('pointercancel', endPan);
+  container.addEventListener(
+    'wheel',
+    (ev) => {
+      if (!ev.ctrlKey && !ev.metaKey) return;
+      ev.preventDefault();
+      const rect = container.getBoundingClientRect();
+      setPreviewZoom(
+        previewZoom * (ev.deltaY < 0 ? 1.15 : 1 / 1.15),
+        ev.clientX - rect.left,
+        ev.clientY - rect.top,
+      );
+    },
+    { passive: false },
+  );
+})();
 
 // ============================================================
 // Preview Renderer (Zero-leak, ETag-cached, Backpressure-safe)
@@ -1481,7 +1573,8 @@ async function startPreviewLoop() {
   let okOnce = false;
 
   async function refreshWorkspacePreview(now) {
-    if (workspaceFetchPending || now - lastWorkspaceFetchAt < 120) return;
+    const minInterval = gizmoDragActive ? 33 : 120;
+    if (workspaceFetchPending || now - lastWorkspaceFetchAt < minInterval) return;
     lastWorkspaceFetchAt = now;
     workspaceFetchPending = true;
     try {
@@ -1584,6 +1677,8 @@ async function addSourceOfKind(kind) {
     settings.color = '#ffffff';
   } else if (kind === 'color') {
     settings.color = '#1d2230';
+  } else if (kind === 'browser') {
+    settings.url = 'https://www.twitch.tv';
   }
   try {
     scenesState = await invokeCmd('add_source', {
@@ -1864,8 +1959,6 @@ $('btnPickRecDir').onclick = async () => {
       $('recDirInput').value = chosen;
       lastConfig = lastConfig || {};
       lastConfig.recordings_dir = chosen;
-      $('recordingStatus').textContent =
-        'Los vídeos se guardarán en ' + recordingsDestinationLabel();
     }
   } catch (e) {
     msg.textContent = 'Error: ' + (e?.message || String(e));
@@ -1883,6 +1976,7 @@ $('btnOpenRecDir').onclick = async () => {
     msg.textContent = 'Error: ' + (e?.message || String(e));
   }
 };
+$('btnOpenSettings').onclick = openSettings;
 $('btnCloseSettings').onclick = closeSettings;
 $('btnCancelSettings').onclick = closeSettings;
 document.querySelectorAll('#settingsModal .settings-tab').forEach((b) => {
@@ -2094,6 +2188,7 @@ $('btnAddSource').onclick = (event) => {
     { label: '🖼 Imagen / Logo', action: () => addSourceOfKind('image') },
     { label: '🎬 Vídeo / Media en bucle', action: () => addSourceOfKind('media') },
     { label: '🔤 Texto / Banner', action: () => addSourceOfKind('text') },
+    { label: '🌐 Navegador / Página web', action: () => addSourceOfKind('browser') },
     { label: '🎨 Fondo sólido / Barras', action: () => addSourceOfKind('color') },
   );
   showContextMenu(bounds.left, bounds.bottom + 4, sourceItems, $('btnAddSource'));
@@ -2272,6 +2367,15 @@ $('btnApplyColor').onclick = async () => {
   if (!scene || !src) return;
   await saveSourcePatch(scene, src, {
     settings: { ...(src.settings || {}), color: $('colorPickerInput').value },
+  });
+};
+
+$('btnApplyBrowser').onclick = async () => {
+  const scene = currentScene();
+  const src = currentSource();
+  if (!scene || !src) return;
+  await saveSourcePatch(scene, src, {
+    settings: { ...(src.settings || {}), url: $('browserUrlInput').value.trim() },
   });
 };
 

@@ -1,4 +1,5 @@
 mod audio;
+mod browser_source;
 mod compositor;
 mod config;
 mod ffmpeg_proc;
@@ -438,6 +439,7 @@ async fn pick_directory(initial: &std::path::Path) -> Result<Option<PathBuf>, St
     .map_err(|e| format!("No se pudo abrir el selector de carpetas: {e}"))
 }
 
+#[cfg(target_os = "linux")]
 fn uri_to_path(uri: &str) -> Result<PathBuf, String> {
     let rest = uri
         .strip_prefix("file://")
@@ -456,6 +458,7 @@ fn uri_to_path(uri: &str) -> Result<PathBuf, String> {
     Ok(PathBuf::from(decoded))
 }
 
+#[cfg(target_os = "linux")]
 fn percent_decode(input: &str) -> Result<String, String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -735,6 +738,7 @@ async fn add_source(
                 "media" => "Vídeo / Media".to_string(),
                 "text" => "Texto".to_string(),
                 "color" => "Fondo / Color".to_string(),
+                "browser" => "Navegador / Web".to_string(),
                 _ => "Captura de pantalla".to_string(),
             }
         } else {

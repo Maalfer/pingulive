@@ -247,6 +247,30 @@ body {
 }
 .preview-overlay.hidden { display: none; }
 
+#previewStage {
+  position: absolute;
+  inset: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+.preview-canvas.panning { cursor: grabbing; }
+.preview-canvas { cursor: grab; }
+.preview-zoom-bar {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 6;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding: 3px;
+  border-radius: 7px;
+  background: rgba(14, 16, 21, 0.82);
+  border: 1px solid rgba(132, 144, 168, 0.35);
+  backdrop-filter: blur(3px);
+}
+.preview-zoom-bar .btn { min-width: 30px; }
+
 /* Interactive Transform Gizmo */
 .gizmo-layer {
   position: absolute;
@@ -381,6 +405,21 @@ body {
   flex-shrink: 0;
 }
 .eye.off { opacity: 0.4; }
+.lock {
+  border: 1px solid #44506a;
+  background: #1a2130;
+  color: #cdd7ea;
+  border-radius: 5px;
+  padding: 1px 5px;
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.lock.on {
+  border-color: #d9a441;
+  color: #f0c060;
+  background: #2a2416;
+}
 
 .dock-footer {
   border-top: 1px solid var(--border);
@@ -731,11 +770,11 @@ select option { background: var(--panel2); color: var(--text); }
 }
 .modal {
   position: fixed;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
+  inset: 0;
+  margin: auto;
   z-index: 1000;
   width: min(860px, 92vw);
+  height: max-content;
   max-height: 86vh;
   overflow: auto;
   background: var(--panel);

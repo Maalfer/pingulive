@@ -119,13 +119,18 @@ pub struct SourceSettings {
     pub bg_color: Option<String>,
     #[serde(default)]
     pub loop_media: Option<bool>,
+    #[serde(default)]
+    pub url: Option<String>,
+    /// When true the source cannot be moved/resized with the gizmo.
+    #[serde(default)]
+    pub locked: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Source {
     pub id: String,
     pub name: String,
-    /// "screen_capture" | "window_capture" | "camera" | "image" | "media" | "text" | "color"
+    /// "screen_capture" | "window_capture" | "camera" | "image" | "media" | "text" | "color" | "browser"
     pub kind: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -877,6 +882,14 @@ mod tests {
         assert_eq!(loaded.encoding.recording_encoder, RecordingEncoder::Gpu);
         assert_eq!(loaded.encoding.recording_video_bitrate, "14000k");
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn older_encoding_config_gets_high_quality_recording_bitrate() {
+        let config: EncodingConfig = toml::from_str("video_bitrate = \"4500k\"").unwrap();
+
+        assert_eq!(config.video_bitrate, "4500k");
+        assert_eq!(config.recording_video_bitrate, "12000k");
     }
 
     #[test]
