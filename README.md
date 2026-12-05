@@ -34,7 +34,7 @@ flatpak-builder --user --install --force-clean build-dir flatpak/com.pingulive.S
 flatpak run com.pingulive.Studio
 ```
 
-> Nota: el manifest usa acceso a red durante la compilación para descargar dependencias de Cargo (`cargo fetch`). Para distribución en Flathub haría falta generar las fuentes offline con `flatpak-cargo-generator`.
+> Nota: el manifest usa acceso a red durante la compilación para descargar dependencias de Cargo (`cargo fetch`). Para un build **offline**/Flathub puedes vendorizar las fuentes con `./flatpak/prepare-offline.sh` (usa `cargo vendor` → `flatpak/vendor`) y construir con `flatpak-builder --disable-network`.
 
 ### macOS (Homebrew)
 
