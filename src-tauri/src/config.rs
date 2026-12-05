@@ -237,6 +237,10 @@ pub struct AppConfig {
 
     #[serde(default = "default_transition_ms")]
     pub transition_duration_ms: u32,
+
+    /// Carpeta donde se guardan las grabaciones. Vacía usa Vídeos/Pingulive.
+    #[serde(default)]
+    pub recordings_dir: String,
 }
 
 fn default_server_host() -> String {
@@ -266,6 +270,25 @@ fn default_scenes() -> Vec<Scene> {
 
 fn default_active_scene() -> String {
     "scene-1".to_string()
+}
+
+#[cfg(target_os = "linux")]
+fn platform_config_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+}
+
+#[cfg(target_os = "windows")]
+fn platform_config_dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
+}
+
+#[cfg(target_os = "macos")]
+fn platform_config_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library").join("Application Support"))
 }
 
 impl Default for AppConfig {
@@ -299,6 +322,7 @@ impl Default for AppConfig {
             active_source_id: None,
             transition: TransitionKind::default(),
             transition_duration_ms: default_transition_ms(),
+            recordings_dir: String::new(),
         }
     }
 }
@@ -532,15 +556,13 @@ impl AppConfig {
         if local.exists() {
             return local;
         }
-        if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        {
-            let xdg_path = dir.join("pingulive").join("config.toml");
-            if xdg_path.exists() {
-                return xdg_path;
+        if let Some(dir) = platform_config_dir() {
+            let app_dir = dir.join("pingulive");
+            let app_path = app_dir.join("config.toml");
+            if app_path.exists() {
+                return app_path;
             }
-            // Prefer local config.toml if current dir is writable (dev mode), otherwise XDG.
+            // Prefer local config.toml if current dir is writable (dev mode), otherwise app dir.
             if std::fs::OpenOptions::new()
                 .create(true)
                 .write(true)
@@ -550,7 +572,7 @@ impl AppConfig {
                 let _ = std::fs::remove_file(&local);
                 return local;
             }
-            return xdg_path;
+            return app_path;
         }
         local
     }
@@ -881,7 +903,13 @@ mod tests {
         let mut cfg = AppConfig::default();
         let s1 = cfg.scenes[0].sources[0].id.clone();
         let s2 = cfg
-            .add_source_to_scene("scene-1", "Webcam".to_string(), "camera".to_string(), None, None)
+            .add_source_to_scene(
+                "scene-1",
+                "Webcam".to_string(),
+                "camera".to_string(),
+                None,
+                None,
+            )
             .unwrap()
             .id;
         assert!(cfg.move_source("scene-1", &s2, -1));

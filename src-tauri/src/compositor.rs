@@ -1,10 +1,11 @@
 use crate::config::{AppConfig, FitMode, Scene, Source, SourceTransform, TransitionKind};
-use crate::window_capture::{self, CaptureHandle, PortalCaptureKind, RawVideoFrame};
+use crate::window_capture::{self, CaptureHandle, CaptureKind, CaptureRequest, RawVideoFrame};
 use anyhow::{anyhow, Context, Result};
 use bytes::Bytes;
 use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, ExtendedColorType, GenericImageView};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -14,6 +15,8 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::{watch, Mutex, Notify};
 use tokio::task::JoinHandle;
+
+const PREVIEW_OVERSCAN_PERCENT: u32 = 20;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CaptureTarget {
@@ -28,6 +31,7 @@ pub struct CaptureTarget {
 }
 
 impl CaptureTarget {
+    #[allow(dead_code)] // Solo se usa en Linux y tests
     pub fn whole(display: String, width: u32, height: u32) -> Self {
         Self {
             id: "whole".to_string(),
@@ -48,7 +52,8 @@ pub struct CameraDevice {
     pub name: String,
 }
 
-pub fn list_camera_devices() -> Vec<CameraDevice> {
+#[cfg(target_os = "linux")]
+pub fn list_camera_devices(_ffmpeg_path: &str) -> Vec<CameraDevice> {
     let mut devices = Vec::new();
     let Ok(entries) = std::fs::read_dir("/sys/class/video4linux") else {
         return devices;
@@ -83,6 +88,215 @@ pub fn list_camera_devices() -> Vec<CameraDevice> {
     items.sort_by_key(|(idx, _)| *idx);
     for (_, dev) in items {
         devices.push(dev);
+    }
+    devices
+}
+
+#[cfg(target_os = "windows")]
+pub fn list_camera_devices(ffmpeg_path: &str) -> Vec<CameraDevice> {
+    list_camera_devices_ffmpeg(ffmpeg_path)
+}
+
+#[cfg(target_os = "macos")]
+pub fn list_camera_devices(ffmpeg_path: &str) -> Vec<CameraDevice> {
+    list_camera_devices_ffmpeg(ffmpeg_path)
+}
+
+#[cfg(target_os = "windows")]
+pub fn list_camera_devices_ffmpeg(ffmpeg_path: &str) -> Vec<CameraDevice> {
+    let output = match std::process::Command::new(ffmpeg_path)
+        .args(["-hide_banner", "-list_devices", "true", "-i", "dummy"])
+        .output()
+    {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
+        _ => return Vec::new(),
+    };
+    parse_dshow_video_devices(&output)
+        .into_iter()
+        .map(|name| CameraDevice {
+            id: name.clone(),
+            name,
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn default_camera_device() -> String {
+    "/dev/video0".to_string()
+}
+
+#[cfg(target_os = "windows")]
+fn default_camera_device() -> String {
+    // "ffmpeg" from PATH is only a fallback; the configured path is preferred
+    // but unavailable here, so an empty device lets ffmpeg pick the default.
+    String::new()
+}
+
+#[cfg(target_os = "macos")]
+fn default_camera_device() -> String {
+    "0".to_string()
+}
+
+const CAMERA_SCALE_VF: &str =
+    "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2";
+
+#[cfg(target_os = "linux")]
+fn camera_input_args(device: &str) -> Vec<String> {
+    let dev = if device.trim().is_empty() {
+        default_camera_device()
+    } else {
+        device.to_string()
+    };
+    vec![
+        "-f".into(),
+        "v4l2".into(),
+        "-framerate".into(),
+        "30".into(),
+        "-i".into(),
+        dev,
+        "-vf".into(),
+        CAMERA_SCALE_VF.into(),
+    ]
+}
+
+#[cfg(target_os = "windows")]
+fn camera_input_args(device: &str) -> Vec<String> {
+    let resolved;
+    let device = if device.trim().is_empty() {
+        resolved = list_camera_devices_ffmpeg("ffmpeg")
+            .into_iter()
+            .next()
+            .map(|d| d.id)
+            .unwrap_or_default();
+        resolved.as_str()
+    } else {
+        device
+    };
+    let input = if device.trim().is_empty() {
+        "video=".to_string()
+    } else {
+        format!("video=\"{device}\"")
+    };
+    vec![
+        "-f".into(),
+        "dshow".into(),
+        "-framerate".into(),
+        "30".into(),
+        "-i".into(),
+        input,
+        "-vf".into(),
+        CAMERA_SCALE_VF.into(),
+    ]
+}
+
+#[cfg(target_os = "macos")]
+fn camera_input_args(device: &str) -> Vec<String> {
+    let idx = if device.trim().is_empty() {
+        default_camera_device()
+    } else {
+        device.to_string()
+    };
+    vec![
+        "-f".into(),
+        "avfoundation".into(),
+        "-framerate".into(),
+        "30".into(),
+        "-i".into(),
+        format!("{idx}:none"),
+        "-vf".into(),
+        CAMERA_SCALE_VF.into(),
+    ]
+}
+
+#[cfg(target_os = "macos")]
+pub fn list_camera_devices_ffmpeg(ffmpeg_path: &str) -> Vec<CameraDevice> {
+    let output = match std::process::Command::new(ffmpeg_path)
+        .args([
+            "-hide_banner",
+            "-f",
+            "avfoundation",
+            "-list_devices",
+            "true",
+            "-i",
+            "",
+        ])
+        .output()
+    {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
+        _ => return Vec::new(),
+    };
+    parse_avfoundation_video_devices(&output)
+        .into_iter()
+        .filter(|(idx, name)| !name.starts_with("Capture screen"))
+        .map(|(idx, name)| CameraDevice {
+            id: idx.to_string(),
+            name,
+        })
+        .collect()
+}
+
+/// Parses `ffmpeg -list_devices` DirectShow output, returning video device names.
+#[cfg(any(target_os = "windows", test))]
+#[allow(dead_code)]
+pub fn parse_dshow_video_devices(output: &str) -> Vec<String> {
+    let mut devices = Vec::new();
+    let mut in_video = false;
+    for line in output.lines() {
+        let line = line.trim();
+        if line.contains("video devices") {
+            in_video = true;
+            continue;
+        }
+        if line.contains("audio devices") {
+            in_video = false;
+            continue;
+        }
+        if !in_video {
+            continue;
+        }
+        if let Some(start) = line.find('"') {
+            if let Some(end) = line[start + 1..].find('"') {
+                devices.push(line[start + 1..start + 1 + end].to_string());
+            }
+        }
+    }
+    devices
+}
+
+/// Parses `ffmpeg -f avfoundation -list_devices` output, returning `(index, name)` video devices.
+#[cfg(any(target_os = "macos", test))]
+#[allow(dead_code)]
+pub fn parse_avfoundation_video_devices(output: &str) -> Vec<(u32, String)> {
+    let mut devices = Vec::new();
+    let mut in_video = false;
+    for line in output.lines() {
+        let line = line.trim();
+        if line.contains("video devices") {
+            in_video = true;
+            continue;
+        }
+        if line.contains("audio devices") {
+            in_video = false;
+            continue;
+        }
+        if !in_video {
+            continue;
+        }
+        // Format: [AVFoundation indev @ ...] [N] Device Name
+        let Some(bracket) = line.find('[').and_then(|_| line.rfind('[')) else {
+            continue;
+        };
+        let rest = &line[bracket + 1..];
+        let Some(close) = rest.find(']') else {
+            continue;
+        };
+        let Ok(idx) = rest[..close].trim().parse::<u32>() else {
+            continue;
+        };
+        let name = rest[close + 1..].trim().to_string();
+        if !name.is_empty() {
+            devices.push((idx, name));
+        }
     }
     devices
 }
@@ -125,7 +339,7 @@ enum ProducerBackend {
         cancelled: Arc<AtomicBool>,
         handle: JoinHandle<()>,
     },
-    Portal {
+    Capture {
         handle: CaptureHandle,
     },
     Static,
@@ -139,10 +353,10 @@ impl ProducerBackend {
                 handle.abort();
                 let _ = handle.await;
             }
-            ProducerBackend::Portal { handle } => {
+            ProducerBackend::Capture { handle } => {
                 handle.cancel();
                 if let Err(err) = handle.close().await {
-                    tracing::warn!("Error cerrando sesión portal: {err:#}");
+                    tracing::warn!("Error cerrando sesión de captura: {err:#}");
                 }
             }
             ProducerBackend::Static => {}
@@ -184,6 +398,7 @@ pub struct Compositor {
     jpeg_tx: watch::Sender<Bytes>,
     _jpeg_keeper: Arc<watch::Receiver<Bytes>>,
     jpeg_cache: Arc<std::sync::Mutex<(u64, Bytes)>>,
+    workspace_jpeg_cache: Arc<std::sync::Mutex<(u64, Bytes)>>,
     stream_fps: Arc<AtomicU32>,
     capture_fps: Arc<AtomicU32>,
     portal_fps: Arc<AtomicU32>,
@@ -201,14 +416,11 @@ pub struct Compositor {
 impl Compositor {
     pub fn new(config: &AppConfig, display_env: String) -> Self {
         let canvas_size = config.encoding.parsed_resolution();
-        let scene = config
-            .active_scene()
-            .cloned()
-            .unwrap_or_else(|| Scene {
-                id: "scene-1".to_string(),
-                name: "Escena 1".to_string(),
-                sources: vec![],
-            });
+        let scene = config.active_scene().cloned().unwrap_or_else(|| Scene {
+            id: "scene-1".to_string(),
+            name: "Escena 1".to_string(),
+            sources: vec![],
+        });
         let (output_tx, output_rx) = watch::channel(None);
         let (jpeg_tx, jpeg_rx) = watch::channel(Bytes::new());
         Self {
@@ -224,6 +436,7 @@ impl Compositor {
             jpeg_tx,
             _jpeg_keeper: Arc::new(jpeg_rx),
             jpeg_cache: Arc::new(std::sync::Mutex::new((0, Bytes::new()))),
+            workspace_jpeg_cache: Arc::new(std::sync::Mutex::new((0, Bytes::new()))),
             stream_fps: Arc::new(AtomicU32::new(config.encoding.clamped_fps())),
             capture_fps: Arc::new(AtomicU32::new(config.encoding.clamped_capture_fps())),
             portal_fps: Arc::new(AtomicU32::new(config.encoding.clamped_capture_fps())),
@@ -319,6 +532,81 @@ impl Compositor {
         Some((output.seq, bytes))
     }
 
+    pub async fn latest_workspace_jpeg(&self) -> Option<(u64, Bytes, [f32; 4])> {
+        self.touch_preview_demand();
+        let output = self.output_tx.borrow().clone()?;
+        let (width, height) = preview_frame_dimensions(output.frame.width, output.frame.height);
+        let margin_x = width * PREVIEW_OVERSCAN_PERCENT / 100;
+        let margin_y = height * PREVIEW_OVERSCAN_PERCENT / 100;
+        let workspace_width = width + margin_x * 2;
+        let workspace_height = height + margin_y * 2;
+        let stage_rect = [
+            margin_x as f32 / workspace_width as f32,
+            margin_y as f32 / workspace_height as f32,
+            width as f32 / workspace_width as f32,
+            height as f32 / workspace_height as f32,
+        ];
+        {
+            let cache = self.workspace_jpeg_cache.lock().ok()?;
+            if cache.0 == output.seq && !cache.1.is_empty() {
+                return Some((cache.0, cache.1.clone(), stage_rect));
+            }
+        }
+
+        let scene = self.active_scene_state.read().ok()?.scene.clone();
+        let slots: Vec<(Source, Option<RawVideoFrame>)> = {
+            let producers = self.producers.lock().await;
+            scene
+                .sources
+                .iter()
+                .filter(|source| source.enabled)
+                .map(|source| {
+                    let frame = producers
+                        .get(&source.id)
+                        .and_then(|producer| producer.slot.read().ok().and_then(|g| g.clone()));
+                    (source.clone(), frame)
+                })
+                .collect()
+        };
+
+        let mut workspace = vec![0u8; workspace_width as usize * workspace_height as usize * 4];
+        for pixel in workspace.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[5, 7, 12, 255]);
+        }
+
+        for (source, frame) in &slots {
+            let Some(frame) = frame else {
+                continue;
+            };
+            let transform = transform_in_preview_workspace(
+                &source.transform,
+                width,
+                height,
+                margin_x,
+                margin_y,
+            );
+            blit_source(
+                &mut workspace,
+                workspace_width,
+                workspace_height,
+                frame,
+                &transform,
+            );
+        }
+
+        let workspace_frame = RawVideoFrame {
+            width: workspace_width,
+            height: workspace_height,
+            data: Arc::new(workspace),
+        };
+        let encoded = encode_preview_jpeg(&workspace_frame).ok()?;
+        let bytes = Bytes::from(encoded);
+        if let Ok(mut cache) = self.workspace_jpeg_cache.lock() {
+            *cache = (output.seq, bytes.clone());
+        }
+        Some((output.seq, bytes, stage_rect))
+    }
+
     fn has_preview_demand(&self) -> bool {
         if self.active_mjpeg_clients.load(Ordering::Relaxed) > 0 {
             return true;
@@ -397,15 +685,17 @@ impl Compositor {
                     }
                     Some(src) => {
                         let sig = ProducerSignature::from_source(src, canvas_size);
-                        let keep = producers
-                            .get(&id)
-                            .is_some_and(|p| p.signature == sig);
+                        let keep = producers.get(&id).is_some_and(|p| p.signature == sig);
                         if !keep {
                             // Preserve active portal session if it's window_capture or portal screen_capture with same kind
-                            let is_portal = producers
-                                .get(&id)
-                                .is_some_and(|p| matches!(p.backend, ProducerBackend::Portal { .. }));
-                            if is_portal && producers.get(&id).is_some_and(|p| p.signature.kind == src.kind) {
+                            let is_portal = producers.get(&id).is_some_and(|p| {
+                                matches!(p.backend, ProducerBackend::Capture { .. })
+                            });
+                            if is_portal
+                                && producers
+                                    .get(&id)
+                                    .is_some_and(|p| p.signature.kind == src.kind)
+                            {
                                 if let Some(p) = producers.get_mut(&id) {
                                     p.signature = sig;
                                 }
@@ -459,8 +749,27 @@ impl Compositor {
         }
 
         if source.kind == "window_capture" {
-            // Window capture waits for explicit portal picker unless user invokes it.
-            return;
+            // On Linux the XDG portal picker must be invoked explicitly.
+            #[cfg(target_os = "linux")]
+            {
+                return;
+            }
+            // On Windows/macOS a saved window/screen selector can start directly.
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            {
+                let has_target = source
+                    .settings
+                    .device
+                    .as_deref()
+                    .is_some_and(|d| !d.trim().is_empty());
+                if !has_target {
+                    return;
+                }
+                if let Err(error) = self.start_portal_for_source(source, canvas_size).await {
+                    tracing::warn!("No se pudo iniciar la captura de ventana: {error:#}");
+                }
+                return;
+            }
         }
         let slot: FrameSlot = Arc::new(RwLock::new(None));
         let sig = ProducerSignature::from_source(source, canvas_size);
@@ -505,21 +814,13 @@ impl Compositor {
                     .device
                     .clone()
                     .filter(|d| !d.trim().is_empty())
-                    .unwrap_or_else(|| "/dev/video0".to_string());
+                    .unwrap_or_else(|| default_camera_device());
+                let input_args = camera_input_args(&device);
                 let handle = tokio::spawn(async move {
                     run_ffmpeg_raw_producer(
                         slot_clone,
                         ffmpeg_path,
-                        vec![
-                            "-f".into(),
-                            "v4l2".into(),
-                            "-framerate".into(),
-                            "30".into(),
-                            "-i".into(),
-                            device,
-                            "-vf".into(),
-                            "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2".into(),
-                        ],
+                        input_args,
                         1280,
                         720,
                         cancel_clone,
@@ -588,7 +889,15 @@ impl Compositor {
                     .unwrap_or_else(|| "#ffffff".to_string());
                 let bg_color = source.settings.bg_color.clone();
                 let handle = tokio::spawn(async move {
-                    match render_text_frame(&ffmpeg_path, &text, font_size, &color, bg_color.as_deref()).await {
+                    match render_text_frame(
+                        &ffmpeg_path,
+                        &text,
+                        font_size,
+                        &color,
+                        bg_color.as_deref(),
+                    )
+                    .await
+                    {
                         Ok(frame) => {
                             if let Ok(mut guard) = slot_clone.write() {
                                 *guard = Some(frame);
@@ -600,11 +909,7 @@ impl Compositor {
                 ProducerBackend::Task { cancelled, handle }
             }
             "color" => {
-                let color_spec = source
-                    .settings
-                    .color
-                    .as_deref()
-                    .unwrap_or("#1d2230");
+                let color_spec = source.settings.color.as_deref().unwrap_or("#1d2230");
                 let frame = if color_spec.eq_ignore_ascii_case("test") {
                     generate_test_bars_frame(640, 360)
                 } else {
@@ -629,7 +934,8 @@ impl Compositor {
         );
     }
 
-    /// Starts an interactive XDG Desktop Portal PipeWire capture for a `window_capture` or `screen_capture` source.
+    /// Starts a screen/window capture session for a `window_capture` or `screen_capture` source.
+    /// Uses the XDG portal on Linux and FFmpeg (gdigrab/avfoundation) elsewhere.
     pub async fn start_portal_for_source(
         &self,
         source: &Source,
@@ -637,9 +943,25 @@ impl Compositor {
     ) -> Result<Option<String>> {
         let _guard = self.portal_lock.lock().await;
         let kind = match source.kind.as_str() {
-            "window_capture" => PortalCaptureKind::Window,
-            "screen_capture" => PortalCaptureKind::Monitor,
-            _ => return Err(anyhow!("Esta fuente no soporta captura por portal PipeWire")),
+            "window_capture" => CaptureKind::Window,
+            "screen_capture" => CaptureKind::Monitor,
+            _ => return Err(anyhow!("Esta fuente no soporta captura de sesión")),
+        };
+        let ffmpeg_path = self
+            .ffmpeg_path
+            .read()
+            .map(|s| s.clone())
+            .unwrap_or_else(|_| "ffmpeg".to_string());
+        let request = CaptureRequest {
+            kind,
+            restore_token: source.settings.restore_token.clone(),
+            window_title: source.settings.device.clone(),
+            device: source
+                .settings
+                .display
+                .clone()
+                .or_else(|| source.settings.device.clone()),
+            ffmpeg_path: Some(ffmpeg_path),
         };
 
         let slot: FrameSlot = Arc::new(RwLock::new(None));
@@ -665,10 +987,9 @@ impl Compositor {
         });
 
         let fps_limit = Arc::clone(&self.portal_fps);
-        let restore_token = source.settings.restore_token.clone();
-        let handle = match window_capture::start_portal_capture(
-            kind,
-            restore_token.clone(),
+        let restore_token = request.restore_token.clone();
+        let handle = match window_capture::start_capture(
+            request.clone(),
             Arc::clone(&fps_limit),
             Arc::clone(&on_frame),
             on_ended,
@@ -677,13 +998,14 @@ impl Compositor {
         {
             Ok(h) => h,
             Err(err) if restore_token.is_some() => {
-                tracing::warn!("Reintentando portal sin restore_token previo: {err:#}");
+                tracing::warn!("Reintentando captura sin restore_token previo: {err:#}");
                 let slot_end2 = Arc::clone(&slot);
                 let portal_set2 = Arc::clone(&self.portal_active_sources);
                 let sid2 = source.id.clone();
-                window_capture::start_portal_capture(
-                    kind,
-                    None,
+                let mut retry = request;
+                retry.restore_token = None;
+                window_capture::start_capture(
+                    retry,
                     fps_limit,
                     on_frame,
                     Box::new(move || {
@@ -709,7 +1031,7 @@ impl Compositor {
                 RunningProducer {
                     signature: sig,
                     slot,
-                    backend: ProducerBackend::Portal { handle },
+                    backend: ProducerBackend::Capture { handle },
                 },
             )
         };
@@ -752,7 +1074,8 @@ impl Compositor {
                     if elapsed >= t.duration {
                         None
                     } else {
-                        let alpha = (elapsed.as_secs_f32() / t.duration.as_secs_f32()).clamp(0.0, 1.0);
+                        let alpha =
+                            (elapsed.as_secs_f32() / t.duration.as_secs_f32()).clamp(0.0, 1.0);
                         Some((t.from_frame.clone(), alpha))
                     }
                 });
@@ -858,13 +1181,9 @@ impl Drop for MjpegClientGuard {
 }
 
 pub fn encode_preview_jpeg(frame: &RawVideoFrame) -> Result<Vec<u8>> {
-    // Downscale preview if larger than 1280x720 to keep WebView rendering snappy.
-    let (w, h, rgb) = if frame.width > 1280 || frame.height > 720 {
-        let scale = (1280.0 / frame.width as f32).min(720.0 / frame.height as f32);
-        let tw = ((frame.width as f32 * scale).round() as u32).max(2);
-        let th = ((frame.height as f32 * scale).round() as u32).max(2);
-        let rgb = downsample_rgba_to_rgb(frame, tw, th);
-        (tw, th, rgb)
+    let (w, h) = preview_frame_dimensions(frame.width, frame.height);
+    let rgb = if w != frame.width || h != frame.height {
+        downsample_rgba_to_rgb(frame, w, h)
     } else {
         let mut rgb = Vec::with_capacity(frame.width as usize * frame.height as usize * 3);
         for px in frame.data.chunks_exact(4) {
@@ -872,7 +1191,7 @@ pub fn encode_preview_jpeg(frame: &RawVideoFrame) -> Result<Vec<u8>> {
             rgb.push(px[1]);
             rgb.push(px[2]);
         }
-        (frame.width, frame.height, rgb)
+        rgb
     };
 
     let mut encoded = Vec::with_capacity(64 * 1024);
@@ -880,6 +1199,18 @@ pub fn encode_preview_jpeg(frame: &RawVideoFrame) -> Result<Vec<u8>> {
         .encode(&rgb, w, h, ExtendedColorType::Rgb8)
         .context("Error codificando preview JPEG")?;
     Ok(encoded)
+}
+
+fn preview_frame_dimensions(width: u32, height: u32) -> (u32, u32) {
+    if width > 1280 || height > 720 {
+        let scale = (1280.0 / width as f32).min(720.0 / height as f32);
+        (
+            ((width as f32 * scale).round() as u32).max(2),
+            ((height as f32 * scale).round() as u32).max(2),
+        )
+    } else {
+        (width, height)
+    }
 }
 
 fn downsample_rgba_to_rgb(frame: &RawVideoFrame, tw: u32, th: u32) -> Vec<u8> {
@@ -941,6 +1272,23 @@ pub fn compute_target_rect(
     }
 }
 
+fn transform_in_preview_workspace(
+    transform: &SourceTransform,
+    output_width: u32,
+    output_height: u32,
+    margin_x: u32,
+    margin_y: u32,
+) -> SourceTransform {
+    let workspace_width = output_width + margin_x * 2;
+    let workspace_height = output_height + margin_y * 2;
+    let mut shifted = transform.clone();
+    shifted.x = (transform.x * output_width as f32 + margin_x as f32) / workspace_width as f32;
+    shifted.y = (transform.y * output_height as f32 + margin_y as f32) / workspace_height as f32;
+    shifted.width = transform.width * output_width as f32 / workspace_width as f32;
+    shifted.height = transform.height * output_height as f32 / workspace_height as f32;
+    shifted
+}
+
 pub fn blit_source(
     canvas: &mut [u8],
     canvas_w: u32,
@@ -956,7 +1304,8 @@ pub fn blit_source(
         return;
     }
 
-    let (dx, dy, dw, dh) = compute_target_rect(canvas_w, canvas_h, src.width, src.height, transform);
+    let (dx, dy, dw, dh) =
+        compute_target_rect(canvas_w, canvas_h, src.width, src.height, transform);
     let opacity_u8 = (transform.opacity.clamp(0.0, 1.0) * 255.0).round() as u32;
 
     // Fast path: exact full-canvas opaque blit.
@@ -1066,6 +1415,7 @@ fn blend_frames(
     }
 }
 
+#[allow(clippy::too_many_arguments, unused_variables)]
 async fn run_screen_capture_producer(
     slot: FrameSlot,
     display_env: String,
@@ -1078,7 +1428,116 @@ async fn run_screen_capture_producer(
     cancelled: Arc<AtomicBool>,
     notify: Arc<Notify>,
 ) {
-    let targets = list_capture_targets(&display_env);
+    #[cfg(target_os = "linux")]
+    run_screen_capture_linux(
+        slot,
+        display_env,
+        target_id,
+        capture_fps,
+        stream_fps,
+        stream_active,
+        recording_active,
+        ffmpeg_path,
+        cancelled,
+        notify,
+    )
+    .await;
+
+    #[cfg(target_os = "windows")]
+    run_screen_capture_windows(slot, ffmpeg_path, cancelled).await;
+
+    #[cfg(target_os = "macos")]
+    run_screen_capture_macos(slot, target_id, ffmpeg_path, cancelled).await;
+}
+
+#[cfg(target_os = "windows")]
+async fn run_screen_capture_windows(
+    slot: FrameSlot,
+    ffmpeg_path: String,
+    cancelled: Arc<AtomicBool>,
+) {
+    let Some((_x, _y, w, h)) = windows_virtual_screen() else {
+        tracing::warn!("No se pudo detectar el escritorio virtual de Windows");
+        return;
+    };
+    let (ow, oh) = window_capture::ffmpeg::capped_even_dims(w, h, 1920, 1080);
+    run_ffmpeg_raw_producer(
+        slot,
+        ffmpeg_path,
+        vec![
+            "-f".into(),
+            "gdigrab".into(),
+            "-framerate".into(),
+            "30".into(),
+            "-i".into(),
+            "desktop".into(),
+            "-vf".into(),
+            format!("scale={ow}:{oh}"),
+        ],
+        ow,
+        oh,
+        cancelled,
+        "gdigrab",
+    )
+    .await;
+}
+
+#[cfg(target_os = "macos")]
+async fn run_screen_capture_macos(
+    slot: FrameSlot,
+    target_id: Option<String>,
+    ffmpeg_path: String,
+    cancelled: Arc<AtomicBool>,
+) {
+    let index = target_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
+        .unwrap_or("0")
+        .to_string();
+    let base_args = vec![
+        "-f".into(),
+        "avfoundation".into(),
+        "-capture_cursor".into(),
+        "1".into(),
+        "-framerate".into(),
+        "30".into(),
+        "-i".into(),
+        format!("{index}:none"),
+    ];
+    let ffmpeg_for_probe = ffmpeg_path.clone();
+    let probe_args = base_args.clone();
+    let probed = tokio::task::spawn_blocking(move || {
+        window_capture::ffmpeg::probe_video_dims(&ffmpeg_for_probe, &probe_args)
+    })
+    .await
+    .ok()
+    .and_then(|r| r.ok());
+    let Some((pw, ph)) = probed else {
+        tracing::warn!("No se pudo sondear la pantalla de macOS (avfoundation)");
+        return;
+    };
+    let (ow, oh) = window_capture::ffmpeg::capped_even_dims(pw, ph, 1920, 1080);
+    let mut args = base_args;
+    args.extend(["-vf".into(), format!("scale={ow}:{oh}")]);
+    run_ffmpeg_raw_producer(slot, ffmpeg_path, args, ow, oh, cancelled, "avfoundation").await;
+}
+
+#[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
+async fn run_screen_capture_linux(
+    slot: FrameSlot,
+    display_env: String,
+    target_id: Option<String>,
+    capture_fps: Arc<AtomicU32>,
+    stream_fps: Arc<AtomicU32>,
+    stream_active: Arc<AtomicBool>,
+    recording_active: Arc<AtomicBool>,
+    ffmpeg_path: String,
+    cancelled: Arc<AtomicBool>,
+    notify: Arc<Notify>,
+) {
+    let targets = list_capture_targets(&display_env, &ffmpeg_path);
     let target = target_id
         .as_deref()
         .and_then(|id| targets.iter().find(|t| t.id == id))
@@ -1157,7 +1616,11 @@ async fn run_screen_capture_producer(
     .await;
 }
 
-async fn capture_cosmic_once(tmp: &std::path::Path, target: &CaptureTarget) -> Result<RawVideoFrame> {
+#[cfg(target_os = "linux")]
+async fn capture_cosmic_once(
+    tmp: &std::path::Path,
+    target: &CaptureTarget,
+) -> Result<RawVideoFrame> {
     // Clear stale pngs so we never accidentally read an old file.
     if let Ok(entries) = std::fs::read_dir(tmp) {
         for e in entries.flatten() {
@@ -1169,7 +1632,12 @@ async fn capture_cosmic_once(tmp: &std::path::Path, target: &CaptureTarget) -> R
 
     let mut command = Command::new("cosmic-screenshot");
     command
-        .args(["--interactive=false", "--modal=false", "--notify=false", "-s"])
+        .args([
+            "--interactive=false",
+            "--modal=false",
+            "--notify=false",
+            "-s",
+        ])
         .arg(tmp)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1197,6 +1665,7 @@ async fn capture_cosmic_once(tmp: &std::path::Path, target: &CaptureTarget) -> R
         .context("Error en decodificación PNG")?
 }
 
+#[cfg(target_os = "linux")]
 fn decode_and_crop_png(png_bytes: &[u8], target: &CaptureTarget) -> Result<RawVideoFrame> {
     let mut img = image::load_from_memory(png_bytes).context("PNG inválido de captura")?;
     if target.id != "whole" && target.width > 0 && target.height > 0 {
@@ -1218,6 +1687,7 @@ fn decode_and_crop_png(png_bytes: &[u8], target: &CaptureTarget) -> Result<RawVi
     })
 }
 
+#[cfg(target_os = "linux")]
 fn latest_png(dir: &std::path::Path) -> Option<PathBuf> {
     let mut latest: Option<(SystemTime, PathBuf)> = None;
     let entries = std::fs::read_dir(dir).ok()?;
@@ -1442,6 +1912,7 @@ fn generate_test_bars_frame(w: u32, h: u32) -> RawVideoFrame {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn which(cmd: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {
@@ -1469,7 +1940,28 @@ fn now_epoch_ms() -> u64 {
 // Display / Monitor Target Discovery (COSMIC & X11/xrandr)
 // ============================================================
 
-pub fn list_capture_targets(display_env: &str) -> Vec<CaptureTarget> {
+#[allow(unused_variables)]
+pub fn list_capture_targets(display_env: &str, ffmpeg_path: &str) -> Vec<CaptureTarget> {
+    #[cfg(target_os = "windows")]
+    {
+        return windows_capture_targets();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return macos_capture_targets(ffmpeg_path);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return list_capture_targets_linux(display_env);
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        vec![CaptureTarget::whole(display_env.to_string(), 1920, 1080)]
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn list_capture_targets_linux(display_env: &str) -> Vec<CaptureTarget> {
     let wayland = std::env::var("XDG_SESSION_TYPE").unwrap_or_default() == "wayland"
         || std::env::var_os("WAYLAND_DISPLAY").is_some();
     let mut targets = if wayland {
@@ -1522,14 +2014,101 @@ pub fn list_capture_targets(display_env: &str) -> Vec<CaptureTarget> {
     targets
 }
 
+/// Virtual desktop bounds `(x, y, width, height)` on Windows via WinForms.
+#[cfg(target_os = "windows")]
+pub fn windows_virtual_screen() -> Option<(i32, i32, u32, u32)> {
+    let output = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Add-Type -AssemblyName System.Windows.Forms; $v=[System.Windows.Forms.SystemInformation]::VirtualScreen; \"$($v.X),$($v.Y),$($v.Width),$($v.Height)\"",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&output.stdout);
+    let parts: Vec<&str> = s.trim().split(',').collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    Some((
+        parts[0].trim().parse().ok()?,
+        parts[1].trim().parse().ok()?,
+        parts[2].trim().parse().ok()?,
+        parts[3].trim().parse().ok()?,
+    ))
+}
+
+#[cfg(target_os = "windows")]
+fn windows_capture_targets() -> Vec<CaptureTarget> {
+    let (x, y, w, h) = windows_virtual_screen().unwrap_or((0, 0, 1920, 1080));
+    vec![CaptureTarget {
+        id: "whole".to_string(),
+        name: format!("Escritorio completo ({w}x{h} @ {x},{y})"),
+        display: "desktop".to_string(),
+        geometry: format!("{w}x{h}"),
+        x,
+        y,
+        width: w,
+        height: h,
+    }]
+}
+
+#[cfg(target_os = "macos")]
+fn macos_capture_targets(ffmpeg_path: &str) -> Vec<CaptureTarget> {
+    let output = match std::process::Command::new(ffmpeg_path)
+        .args(["-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""])
+        .output()
+    {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
+        _ => return Vec::new(),
+    };
+    let mut targets: Vec<CaptureTarget> = parse_avfoundation_video_devices(&output)
+        .into_iter()
+        .filter(|(_, name)| name.starts_with("Capture screen"))
+        .map(|(idx, name)| CaptureTarget {
+            id: idx.to_string(),
+            name,
+            display: String::new(),
+            geometry: String::new(),
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        })
+        .collect();
+    if targets.is_empty() {
+        // avfoundation siempre expone al menos la pantalla 0.
+        targets.push(CaptureTarget {
+            id: "0".to_string(),
+            name: "Pantalla completa".to_string(),
+            display: String::new(),
+            geometry: String::new(),
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        });
+    }
+    targets
+}
+
+#[cfg(target_os = "linux")]
 fn list_cosmic_targets(display_env: &str) -> Vec<CaptureTarget> {
-    let output = match std::process::Command::new("cosmic-randr").arg("list").output() {
+    let output = match std::process::Command::new("cosmic-randr")
+        .arg("list")
+        .output()
+    {
         Ok(output) if output.status.success() => output,
         _ => return Vec::new(),
     };
     parse_cosmic_targets(&String::from_utf8_lossy(&output.stdout), display_env)
 }
 
+#[cfg(any(target_os = "linux", test))]
 #[derive(Default)]
 struct CosmicOutput {
     id: String,
@@ -1542,10 +2121,15 @@ struct CosmicOutput {
     in_modes: bool,
 }
 
+#[cfg(any(target_os = "linux", test))]
 impl CosmicOutput {
     fn new(line: &str) -> Self {
         Self {
-            id: line.split_whitespace().next().unwrap_or_default().to_string(),
+            id: line
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_string(),
             enabled: line.contains("(enabled)"),
             scale: 1.0,
             ..Self::default()
@@ -1582,13 +2166,17 @@ impl CosmicOutput {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub fn parse_cosmic_targets(output: &str, display: &str) -> Vec<CaptureTarget> {
     let mut targets = Vec::new();
     let mut current: Option<CosmicOutput> = None;
 
     for line in output.lines() {
         if !line.starts_with(char::is_whitespace) && !line.trim().is_empty() {
-            if let Some(output) = current.take().and_then(|output| output.into_target(display)) {
+            if let Some(output) = current
+                .take()
+                .and_then(|output| output.into_target(display))
+            {
                 targets.push(output);
             }
             current = Some(CosmicOutput::new(line));
@@ -1627,6 +2215,7 @@ pub fn parse_cosmic_targets(output: &str, display: &str) -> Vec<CaptureTarget> {
     targets
 }
 
+#[cfg(target_os = "linux")]
 fn list_xrandr_targets(display_env: &str) -> Vec<CaptureTarget> {
     let output = match std::process::Command::new("xrandr").arg("--query").output() {
         Ok(output) if output.status.success() => output,
@@ -1653,22 +2242,26 @@ fn list_xrandr_targets(display_env: &str) -> Vec<CaptureTarget> {
         .collect()
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn parse_position(value: &str) -> Option<(i32, i32)> {
     let (x, y) = value.split_once(',')?;
     Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn parse_resolution(value: &str) -> Option<(u32, u32)> {
     let (width, height) = value.split_once('x')?;
     Some((width.parse().ok()?, height.parse().ok()?))
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn scale_coordinate(value: i32, scale: f64) -> Option<i32> {
     let scaled = (value as f64 * scale).round();
     (scaled.is_finite() && scaled >= i32::MIN as f64 && scaled <= i32::MAX as f64)
         .then_some(scaled as i32)
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub fn parse_geometry(s: &str) -> Option<(u32, u32, i32, i32)> {
     let x_position = s.find(['+', '-'])?;
     let (resolution, positions) = s.split_at(x_position);
@@ -1678,6 +2271,7 @@ pub fn parse_geometry(s: &str) -> Option<(u32, u32, i32, i32)> {
     Some((width, height, x.parse().ok()?, y.parse().ok()?))
 }
 
+#[cfg(target_os = "linux")]
 fn detect_screen_size(display_env: &str) -> Result<(u32, u32)> {
     if let Ok(out) = std::process::Command::new("xdpyinfo")
         .arg("-display")
@@ -1736,10 +2330,7 @@ DP-9 (disabled)
         let targets = parse_cosmic_targets(output, ":1");
         assert_eq!(targets.len(), 2);
         assert_eq!(targets[0].id, "DP-1");
-        assert_eq!(
-            targets[0].name,
-            "DP-1 · LG ULTRAGEAR (1920x1080 @ 2880,0)"
-        );
+        assert_eq!(targets[0].name, "DP-1 · LG ULTRAGEAR (1920x1080 @ 2880,0)");
         assert_eq!((targets[0].x, targets[0].y), (2880, 0));
         assert_eq!(targets[1].id, "DP-3");
         assert_eq!(targets[1].display, ":1");
@@ -1792,5 +2383,40 @@ DP-9 (disabled)
         // Bottom-right (pixel 7,7) is overlay
         let idx = (7 * 10 + 7) * 4;
         assert_eq!(&canvas[idx..idx + 4], &[200, 100, 50, 255]);
+    }
+
+    #[test]
+    fn preview_workspace_keeps_source_pixels_outside_output_bounds() {
+        let output_width = 100;
+        let output_height = 100;
+        let margin = 20;
+        let workspace_width = output_width + margin * 2;
+        let workspace_height = output_height + margin * 2;
+        let source = generate_solid_color_frame([200, 100, 50, 255]);
+        let transform = SourceTransform {
+            x: 0.9,
+            y: 0.2,
+            width: 0.3,
+            height: 0.3,
+            opacity: 1.0,
+            fit_mode: FitMode::Stretch,
+        };
+        let workspace_transform =
+            transform_in_preview_workspace(&transform, output_width, output_height, margin, margin);
+        let mut workspace = vec![0u8; workspace_width as usize * workspace_height as usize * 4];
+
+        blit_source(
+            &mut workspace,
+            workspace_width,
+            workspace_height,
+            &source,
+            &workspace_transform,
+        );
+
+        let outside_output_pixel = (50 * workspace_width as usize + 130) * 4;
+        assert_eq!(
+            &workspace[outside_output_pixel..outside_output_pixel + 4],
+            &[200, 100, 50, 255]
+        );
     }
 }

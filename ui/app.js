@@ -14,11 +14,20 @@ let selectedSourceId = null;
 let captureTargets = [];
 let cameraDevices = [];
 let audioDevices = [];
+let windowPicker = { mode: 'portal', windows: [] };
 let previewPort = 8787;
 let previewWanted = true;
 let streamRunning = false;
 let streamStartedAt = null;
 let recStartedAt = null;
+let previewStageRect = null;
+let workspacePreviewAvailable = false;
+let gizmoDragActive = false;
+let gizmoUpdateQueue = Promise.resolve();
+let activeModal = null;
+let modalReturnFocus = null;
+let contextMenuReturnFocus = null;
+let contextMenuAnchor = null;
 
 function getTauriInvoke() {
   if (window.__TAURI__?.core?.invoke) return window.__TAURI__.core.invoke;
@@ -58,6 +67,12 @@ function currentSource() {
   const scene = currentScene();
   if (!scene) return null;
   return scene.sources.find((s) => s.id === selectedSourceId) || null;
+}
+
+function enqueueGizmoUpdate(command, payload) {
+  const pending = gizmoUpdateQueue.then(() => invokeCmd(command, { payload }));
+  gizmoUpdateQueue = pending.then(() => undefined, () => undefined);
+  return pending;
 }
 
 // ============================================================
@@ -112,6 +127,7 @@ async function refreshStatus() {
     if (quickStream) {
       quickStream.textContent = s.running ? '■ Detener directo' : '▶ Iniciar directo';
       quickStream.className = s.running ? 'btn danger' : 'btn primary';
+      quickStream.setAttribute('aria-pressed', String(!!s.running));
     }
 
     const lines = [`Estado: ${s.running ? 'EN VIVO' : 'detenido'}`];
@@ -144,6 +160,11 @@ async function refreshStatus() {
   }
 }
 
+function recordingsDestinationLabel() {
+  const dir = (lastConfig?.recordings_dir || '').trim();
+  return dir || 'Vídeos/Pingulive';
+}
+
 function updateRecordingUI(recording) {
   if (!recording) return;
   const button = $('btnRecord');
@@ -153,6 +174,7 @@ function updateRecordingUI(recording) {
   const footerRec = $('footerRecState');
 
   button.dataset.running = String(recording.running);
+  button.setAttribute('aria-pressed', String(!!recording.running));
   button.textContent = recording.running ? '■ Detener grabación' : '● Iniciar grabación';
   button.className = recording.running ? 'btn active-rec' : 'btn primary';
 
@@ -178,16 +200,18 @@ function updateRecordingUI(recording) {
   }
 
   status.classList.toggle('error', !!recording.last_error);
-  status.textContent = recording.last_error
+  const statusText = recording.last_error
     ? 'Error de grabación: ' + recording.last_error
     : recording.running
       ? 'Grabando escena en disco…'
       : recording.output_path
         ? 'Grabación finalizada.'
-        : 'Los vídeos se guardarán en Vídeos/Pingulive.';
-  path.textContent = recording.output_path
+        : 'Los vídeos se guardarán en ' + recordingsDestinationLabel();
+  if (status.textContent !== statusText) status.textContent = statusText;
+  const pathText = recording.output_path
     ? (recording.running ? 'Guardando en: ' : 'Archivo: ') + recording.output_path
     : '';
+  if (path.textContent !== pathText) path.textContent = pathText;
 }
 
 async function togglePlatform(name) {
@@ -247,6 +271,7 @@ async function loadConfig() {
 
     $('transitionSelect').value = c.transition || 'fade';
     $('encBadge').textContent = `${c.encoding.resolution} · ${c.encoding.fps} FPS`;
+    updatePreviewOutputLabel();
     $('footerInputKind').textContent = c.input.kind || 'scene';
 
     syncAudioMixerFromConfig(c.audio);
@@ -310,6 +335,7 @@ async function saveConfig() {
     $('ytKey').placeholder = c.youtube.stream_key || 'pega tu stream key';
     $('xKey').placeholder = c.twitter.stream_key || 'pega tu stream key';
     $('encBadge').textContent = `${c.encoding.resolution} · ${c.encoding.fps} FPS`;
+    updatePreviewOutputLabel();
     $('footerInputKind').textContent = c.input.kind || 'scene';
     $('saveMsg').textContent = 'Configuración guardada.';
     await refreshGpuBadge();
@@ -332,14 +358,16 @@ async function refreshGpuBadge() {
 async function loadDevices() {
   if (!hasTauri) return;
   try {
-    const [targets, cams, audio] = await Promise.all([
+    const [targets, cams, audio, picker] = await Promise.all([
       invokeCmd('list_capture_targets'),
       invokeCmd('list_cameras'),
       invokeCmd('list_audio_devices'),
+      invokeCmd('get_window_picker').catch(() => ({ mode: 'portal', windows: [] })),
     ]);
     captureTargets = targets || [];
     cameraDevices = cams || [];
     audioDevices = audio || [];
+    windowPicker = picker || { mode: 'portal', windows: [] };
     renderAudioSelects();
     if (lastConfig?.audio) syncAudioMixerFromConfig(lastConfig.audio);
     updateSourceProps();
@@ -400,11 +428,25 @@ function updateChannelVisual(key) {
   // Match inner track bounds (6px top/bottom padding inside .v-fader)
   thumb.style.bottom = `calc(6px + (100% - 12px) * ${pos})`;
   fader.setAttribute('aria-valuenow', String(pct));
+  fader.setAttribute(
+    'aria-valuetext',
+    `${pct} por ciento, ${gainToDbText(ch.volume ?? 1.0)}`
+  );
   dbLabel.textContent = !ch.enabled || ch.muted ? '-inf dB' : gainToDbText(ch.volume ?? 1.0);
 
   muteBtn.textContent = ch.muted ? '🔇' : '🔊';
+  muteBtn.setAttribute('aria-pressed', String(!!ch.muted));
+  muteBtn.setAttribute(
+    'aria-label',
+    `${ch.muted ? 'Activar sonido' : 'Silenciar'} ${key === 'desktop' ? 'audio del escritorio' : 'micrófono'}`
+  );
   muteBtn.classList.toggle('muted-on', !!ch.muted);
   monBtn.textContent = '🎧';
+  monBtn.setAttribute('aria-pressed', String(!!ch.monitoring));
+  monBtn.setAttribute(
+    'aria-label',
+    `${ch.monitoring ? 'Desactivar' : 'Activar'} monitorización de ${key === 'desktop' ? 'audio del escritorio' : 'micrófono'}`
+  );
   monBtn.style.opacity = ch.monitoring ? '1' : '0.5';
   monBtn.classList.toggle('monitor-on', !!ch.monitoring);
   monBtn.title = ch.monitoring
@@ -501,10 +543,21 @@ function setupVerticalFader(key) {
     { passive: false }
   );
   fader.addEventListener('keydown', (ev) => {
-    if (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown') return;
+    if (!['ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(ev.key)) return;
     ev.preventDefault();
     const currPos = gainToFader(audioState[key].volume ?? 1.0);
-    const nextPos = Math.max(0, Math.min(1, currPos + (ev.key === 'ArrowUp' ? 0.04 : -0.04)));
+    const step = ev.shiftKey || ev.key.startsWith('Page') ? 0.1 : 0.04;
+    const nextPos = ev.key === 'Home'
+      ? 0
+      : ev.key === 'End'
+        ? 1
+        : Math.max(
+            0,
+            Math.min(
+              1,
+              currPos + (ev.key === 'ArrowUp' || ev.key === 'PageUp' ? step : -step)
+            )
+          );
     audioState[key].volume = faderToGain(nextPos);
     updateChannelVisual(key);
     pushAudioUpdate(true);
@@ -701,7 +754,7 @@ function openChannelDeviceMenu(key, anchorEl) {
     action: () => loadDevices(),
   });
   const rect = anchorEl.getBoundingClientRect();
-  showContextMenu(rect.left, rect.bottom + 2, items);
+  showContextMenu(rect.left, rect.bottom + 2, items, anchorEl);
 }
 
 // ============================================================
@@ -723,8 +776,14 @@ function renderScenes() {
   list.innerHTML = '';
   const activeId = selectedSceneId || scenesState.active_scene_id;
   for (const scene of scenesState.scenes) {
-    const el = document.createElement('div');
-    el.className = 'dock-item' + (scene.id === activeId ? ' active' : '');
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.className = 'dock-item scene-button' + (scene.id === activeId ? ' active' : '');
+    el.setAttribute('aria-pressed', String(scene.id === activeId));
+    el.setAttribute('aria-haspopup', 'menu');
+    el.setAttribute('aria-expanded', 'false');
+    el.setAttribute('aria-controls', 'contextMenu');
+    el.setAttribute('aria-label', `Seleccionar escena ${scene.name}, ${scene.sources.length} fuentes`);
     el.innerHTML = `<div class="left"><span>${escapeHtml(scene.name)}</span></div><span class="meta">${scene.sources.length}</span>`;
     el.onclick = async () => {
       try {
@@ -739,13 +798,20 @@ function renderScenes() {
       }
     };
     el.ondblclick = () => renameScenePrompt(scene);
+    const showSceneMenu = (x, y) => showContextMenu(x, y, [
+      { label: 'Renombrar escena', action: () => renameScenePrompt(scene) },
+      { label: 'Eliminar escena', danger: true, action: () => deleteScene(scene.id) },
+    ], el);
     el.oncontextmenu = (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      showContextMenu(ev.clientX, ev.clientY, [
-        { label: 'Renombrar escena', action: () => renameScenePrompt(scene) },
-        { label: 'Eliminar escena', danger: true, action: () => deleteScene(scene.id) },
-      ]);
+      showSceneMenu(ev.clientX, ev.clientY);
+    };
+    el.onkeydown = (ev) => {
+      if (ev.key !== 'ContextMenu' && !(ev.key === 'F10' && ev.shiftKey)) return;
+      ev.preventDefault();
+      const rect = el.getBoundingClientRect();
+      showSceneMenu(rect.left, rect.bottom);
     };
     list.appendChild(el);
   }
@@ -781,15 +847,20 @@ function renderSources() {
   for (const src of ordered) {
     const el = document.createElement('div');
     el.className = 'dock-item' + (src.id === selectedSourceId ? ' active' : '');
+    el.dataset.sourceId = src.id;
     const kindLabel = KIND_LABELS[src.kind] || src.kind;
     el.innerHTML = `
       <div class="left">
-        <button class="eye ${src.enabled ? '' : 'off'}" title="Mostrar/ocultar">${src.enabled ? '👁' : '🚫'}</button>
-        <span>${escapeHtml(src.name)}</span>
+        <button class="source-select" type="button" aria-pressed="${src.id === selectedSourceId}" aria-haspopup="menu" aria-expanded="false" aria-controls="contextMenu">
+          <span>${escapeHtml(src.name)}</span>
+        </button>
+        <button class="eye ${src.enabled ? '' : 'off'}" type="button" title="${src.enabled ? 'Ocultar' : 'Mostrar'} ${escapeHtml(src.name)}" aria-label="Visibilidad de ${escapeHtml(src.name)}" aria-pressed="${src.enabled}">${src.enabled ? '👁' : '🚫'}</button>
       </div>
       <span class="meta">${escapeHtml(kindLabel)}</span>`;
-    el.onclick = async (ev) => {
-      if (ev.target?.classList?.contains('eye')) return;
+    const selectButton = el.querySelector('.source-select');
+    selectButton.setAttribute('aria-label', `Seleccionar fuente ${src.name}, ${kindLabel}`);
+    selectButton.dataset.sourceId = src.id;
+    selectButton.onclick = async () => {
       selectedSourceId = src.id;
       try {
         scenesState = await invokeCmd('set_active_source', {
@@ -801,17 +872,37 @@ function renderSources() {
       renderSources();
       syncPreviewStatus();
     };
-    el.ondblclick = () => renameSourcePrompt(scene, src);
+    el.ondblclick = (ev) => {
+      if (ev.target.closest('.eye')) return;
+      renameSourcePrompt(scene, src);
+    };
+    const showSourceMenu = (x, y) => {
+      selectedSourceId = src.id;
+      renderSources();
+      const focusTarget = [...list.querySelectorAll('.source-select')]
+        .find((button) => button.dataset.sourceId === src.id);
+      showContextMenu(x, y, [
+        { label: 'Configurar fuente', action: () => openSourceProperties(scene, src) },
+        { label: 'Renombrar fuente', action: () => renameSourcePrompt(scene, src) },
+        {
+          label: 'Pantalla completa',
+          action: () => applyTransformPreset(scene, src, {
+            x: 0, y: 0, width: 1, height: 1, fit_mode: 'contain',
+          }),
+        },
+        { label: 'Eliminar fuente', danger: true, action: () => deleteSource(scene.id, src.id) },
+      ], focusTarget);
+    };
     el.oncontextmenu = (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      selectedSourceId = src.id;
-      renderSources();
-      showContextMenu(ev.clientX, ev.clientY, [
-        { label: 'Renombrar fuente', action: () => renameSourcePrompt(scene, src) },
-        { label: 'Pantalla completa', action: () => applyTransformPreset(scene, src, { x: 0, y: 0, width: 1, height: 1 }) },
-        { label: 'Eliminar fuente', danger: true, action: () => deleteSource(scene.id, src.id) },
-      ]);
+      showSourceMenu(ev.clientX, ev.clientY);
+    };
+    selectButton.onkeydown = (ev) => {
+      if (ev.key !== 'ContextMenu' && !(ev.key === 'F10' && ev.shiftKey)) return;
+      ev.preventDefault();
+      const rect = selectButton.getBoundingClientRect();
+      showSourceMenu(rect.left, rect.bottom);
     };
     el.querySelector('.eye').onclick = async (ev) => {
       ev.stopPropagation();
@@ -822,9 +913,6 @@ function renderSources() {
         renderScenes();
         renderSources();
         syncPreviewStatus();
-        msgEl.textContent = cmd === 'select_window_capture'
-          ? 'Captura de ventana activa.'
-          : 'Captura de monitor activa por PipeWire.';
       } catch (e) {
         alert(e.message || e);
       }
@@ -875,13 +963,42 @@ function updateSourceProps() {
       sel.appendChild(opt);
     }
     const isPortal = (scenesState.portal_active_sources || []).includes(src.id);
-    $('targetMsg').textContent = isPortal ? 'Modo PipeWire activo.' : '';
+    $('targetMsg').textContent = isPortal ? 'Captura activa.' : '';
   } else if (src.kind === 'window_capture') {
     $('windowSourceProps').style.display = 'block';
     const isPortal = (scenesState.portal_active_sources || []).includes(src.id);
-    $('windowTargetMsg').textContent = isPortal
-      ? 'Captura de ventana activa (PipeWire).'
-      : 'Pulsa "Seleccionar ventana…" para capturar.';
+    const listMode = windowPicker.mode === 'list';
+    $('windowPortalRow').style.display = listMode ? 'none' : 'flex';
+    $('windowListRow').style.display = listMode ? 'block' : 'none';
+    if (listMode) {
+      const sel = $('windowSelect');
+      sel.innerHTML = '';
+      for (const w of windowPicker.windows) {
+        const opt = document.createElement('option');
+        opt.value = w.id;
+        opt.textContent = w.title;
+        if ((s.device || '') === w.id) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      if (!windowPicker.windows.length) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = 'No se detectaron ventanas';
+        sel.appendChild(opt);
+      }
+      $('windowListMsg').textContent = isPortal
+        ? 'Captura de ventana activa.'
+        : s.device
+          ? 'Ventana: ' + s.device
+          : 'Elige una ventana y pulsa "Aplicar ventana".';
+    } else {
+      $('btnSelectWindow').style.display = windowPicker.mode === 'portal' ? '' : 'none';
+      $('windowTargetMsg').textContent = isPortal
+        ? 'Captura de ventana activa.'
+        : windowPicker.mode === 'unsupported'
+          ? 'La captura de ventanas no está soportada en este sistema; usa captura de pantalla.'
+          : 'Pulsa "Seleccionar ventana…" para capturar.';
+    }
   } else if (src.kind === 'camera') {
     $('cameraSourceProps').style.display = 'block';
     const sel = $('cameraDeviceSelect');
@@ -889,14 +1006,14 @@ function updateSourceProps() {
     if (!cameraDevices.length) {
       const opt = document.createElement('option');
       opt.value = '';
-      opt.textContent = 'No se detectaron cámaras (/dev/video*)';
+      opt.textContent = 'No se detectaron cámaras';
       sel.appendChild(opt);
     } else {
       for (const cam of cameraDevices) {
         const opt = document.createElement('option');
         opt.value = cam.id;
         opt.textContent = cam.name;
-        if ((s.device || cameraDevices[0].id) === cam.id) opt.selected = true;
+        if ((s.device || cameraDevices[0]?.id) === cam.id) opt.selected = true;
         sel.appendChild(opt);
       }
     }
@@ -1012,25 +1129,89 @@ async function loadScenes() {
 // Interactive Canvas Transform Gizmo
 // ============================================================
 
-function getCanvasDisplayRect() {
+function updatePreviewOutputLabel() {
+  const resolution = lastConfig?.encoding?.resolution || $('encRes')?.value || '1280x720';
+  const label = $('previewOutputLabel');
+  if (label) label.textContent = `Salida · ${resolution}`;
+}
+
+function updatePreviewLayout() {
   const container = $('previewContainer');
+  const outputCanvas = $('previewCanvas');
+  const workspaceCanvas = $('previewWorkspaceCanvas');
+  const frame = $('previewOutputFrame');
+  if (!container || !outputCanvas || !frame) return;
+
+  const containerRect = container.getBoundingClientRect();
+  let stageRect;
+  if (workspacePreviewAvailable && workspaceCanvas?.width && workspaceCanvas?.height) {
+    workspaceCanvas.style.display = 'block';
+    const workspaceRect = workspaceCanvas.getBoundingClientRect();
+    const [x, y, width, height] = previewStageRect || [1 / 7, 1 / 7, 5 / 7, 5 / 7];
+    stageRect = {
+      left: workspaceRect.left + x * workspaceRect.width,
+      top: workspaceRect.top + y * workspaceRect.height,
+      width: width * workspaceRect.width,
+      height: height * workspaceRect.height,
+    };
+    outputCanvas.style.left = `${stageRect.left - containerRect.left}px`;
+    outputCanvas.style.top = `${stageRect.top - containerRect.top}px`;
+    outputCanvas.style.width = `${stageRect.width}px`;
+    outputCanvas.style.height = `${stageRect.height}px`;
+    outputCanvas.style.maxWidth = 'none';
+    outputCanvas.style.maxHeight = 'none';
+    outputCanvas.style.transform = 'none';
+  } else {
+    if (workspaceCanvas) workspaceCanvas.style.display = 'none';
+    outputCanvas.style.left = '50%';
+    outputCanvas.style.top = '50%';
+    outputCanvas.style.width = 'auto';
+    outputCanvas.style.height = 'auto';
+    outputCanvas.style.maxWidth = '100%';
+    outputCanvas.style.maxHeight = '100%';
+    outputCanvas.style.transform = 'translate(-50%, -50%)';
+    const canvasRect = outputCanvas.getBoundingClientRect();
+    stageRect = {
+      left: canvasRect.left,
+      top: canvasRect.top,
+      width: canvasRect.width,
+      height: canvasRect.height,
+    };
+  }
+
+  frame.style.left = `${stageRect.left - containerRect.left}px`;
+  frame.style.top = `${stageRect.top - containerRect.top}px`;
+  frame.style.width = `${stageRect.width}px`;
+  frame.style.height = `${stageRect.height}px`;
+  renderGizmo();
+}
+
+function getCanvasDisplayRect() {
   const canvas = $('previewCanvas');
-  if (!container || !canvas) return null;
-  const cw = container.clientWidth;
-  const ch = container.clientHeight;
-  const vw = canvas.width || 1280;
-  const vh = canvas.height || 720;
-  const scale = Math.min(cw / vw, ch / vh);
-  const drawW = vw * scale;
-  const drawH = vh * scale;
-  const left = (cw - drawW) / 2;
-  const top = (ch - drawH) / 2;
-  return { left, top, width: drawW, height: drawH };
+  const layer = $('gizmoLayer');
+  if (!canvas || !layer) return null;
+  const canvasRect = canvas.getBoundingClientRect();
+  const layerRect = layer.getBoundingClientRect();
+  if (canvasRect.width <= 0 || canvasRect.height <= 0) return null;
+  return {
+    left: canvasRect.left - layerRect.left,
+    top: canvasRect.top - layerRect.top,
+    width: canvasRect.width,
+    height: canvasRect.height,
+  };
+}
+
+function getSourceAspectInCanvas(src) {
+  if (src.kind !== 'screen_capture') return null;
+  const target = captureTargets.find((item) => item.id === src.settings?.display);
+  const canvas = $('previewCanvas');
+  if (!target || !canvas?.width || !canvas?.height || !target.width || !target.height) return null;
+  return (target.width / target.height) / (canvas.width / canvas.height);
 }
 
 function renderGizmo() {
   const layer = $('gizmoLayer');
-  if (!layer) return;
+  if (!layer || gizmoDragActive) return;
   layer.innerHTML = '';
   const src = currentSource();
   const scene = currentScene();
@@ -1060,27 +1241,73 @@ function renderGizmo() {
   let startY = 0;
   let orig = { ...t };
   let live = { ...t };
-  let throttleTimer = null;
+  let lastSent = { ...t };
+  let updateTimer = null;
+  let updateInFlight = false;
+  let pendingFinalUpdate = false;
+  const snapTolerance = 12;
+
+  const nearestSnap = (value, size, extent) => {
+    const candidates = [0, 1 - size];
+    let nearest = null;
+    for (const candidate of candidates) {
+      const distance = Math.abs(candidate - value) * extent;
+      if (distance <= snapTolerance && (!nearest || distance < nearest.distance)) {
+        nearest = { value: candidate, distance };
+      }
+    }
+    return nearest;
+  };
+
+  const transformChanged = () =>
+    ['x', 'y', 'width', 'height'].some((key) => Math.abs(live[key] - lastSent[key]) > 0.0001);
+
+  const scheduleUpdate = () => {
+    if (updateTimer || updateInFlight) return;
+    updateTimer = setTimeout(() => {
+      updateTimer = null;
+      void sendUpdate(false);
+    }, 120);
+  };
+
+  const sendUpdate = async (persist) => {
+    if (updateInFlight) {
+      if (persist) pendingFinalUpdate = true;
+      return;
+    }
+    updateInFlight = true;
+    const snapshot = { ...live };
+    try {
+      const result = await enqueueGizmoUpdate(
+        persist ? 'update_source' : 'preview_source_transform',
+        { scene_id: scene.id, source_id: src.id, transform: snapshot }
+      );
+      lastSent = snapshot;
+      if (persist) scenesState = result;
+    } catch (error) {
+      if (persist) console.error('No se pudo guardar la transformación de la fuente:', error);
+    } finally {
+      updateInFlight = false;
+      if (pendingFinalUpdate) {
+        pendingFinalUpdate = false;
+        void sendUpdate(true);
+      } else if (mode && transformChanged()) {
+        scheduleUpdate();
+      }
+    }
+  };
 
   const commit = (finalSave) => {
-    const push = () => {
-      invokeCmd('update_source', {
-        payload: { scene_id: scene.id, source_id: src.id, transform: live },
-      })
-        .then((res) => {
-          scenesState = res;
-        })
-        .catch(() => {});
-    };
     if (finalSave) {
-      clearTimeout(throttleTimer);
-      throttleTimer = null;
-      push();
-    } else if (!throttleTimer) {
-      throttleTimer = setTimeout(() => {
-        throttleTimer = null;
-        push();
-      }, 65);
+      clearTimeout(updateTimer);
+      updateTimer = null;
+      if (updateInFlight) {
+        pendingFinalUpdate = true;
+      } else {
+        void sendUpdate(true);
+      }
+    } else if (!updateTimer && !updateInFlight) {
+      scheduleUpdate();
     }
   };
 
@@ -1093,6 +1320,8 @@ function renderGizmo() {
     startY = ev.clientY;
     orig = { ...(src.transform || t) };
     live = { ...orig };
+    lastSent = { ...orig };
+    gizmoDragActive = true;
     box.setPointerCapture(ev.pointerId);
   });
 
@@ -1101,15 +1330,43 @@ function renderGizmo() {
     const dx = (ev.clientX - startX) / rect.width;
     const dy = (ev.clientY - startY) / rect.height;
     if (mode === 'move') {
-      live.x = Math.max(-0.5, Math.min(1.2, orig.x + dx));
-      live.y = Math.max(-0.5, Math.min(1.2, orig.y + dy));
+      const x = Math.max(-0.5, Math.min(1.2, orig.x + dx));
+      const y = Math.max(-0.5, Math.min(1.2, orig.y + dy));
+      const snapX = nearestSnap(x, orig.width, rect.width);
+      const snapY = nearestSnap(y, orig.height, rect.height);
+      live.x = snapX?.value ?? x;
+      live.y = snapY?.value ?? y;
       box.style.left = rect.left + live.x * rect.width + 'px';
       box.style.top = rect.top + live.y * rect.height + 'px';
+      box.classList.toggle('gizmo-snapped', !!snapX || !!snapY);
     } else {
-      live.width = Math.max(0.08, Math.min(2.0, orig.width + dx));
-      live.height = Math.max(0.08, Math.min(2.0, orig.height + dy));
+      const aspect = getSourceAspectInCanvas(src) || orig.width / orig.height;
+      const baseHeight = Math.max(0.08, orig.height);
+      const baseWidth = baseHeight * aspect;
+      const rawScale = Math.abs(dx) >= Math.abs(dy)
+        ? (orig.width + dx) / baseWidth
+        : (orig.height + dy) / baseHeight;
+      const minScale = Math.max(0.08 / baseWidth, 0.08 / baseHeight);
+      const maxScale = Math.min(2 / baseWidth, 2 / baseHeight);
+      let scale = Math.max(minScale, Math.min(maxScale, rawScale));
+      const resizeSnaps = [
+        {
+          scale: (1 - orig.x) / baseWidth,
+          distance: Math.abs((1 - orig.x) - baseWidth * scale) * rect.width,
+        },
+        {
+          scale: (1 - orig.y) / baseHeight,
+          distance: Math.abs((1 - orig.y) - baseHeight * scale) * rect.height,
+        },
+      ]
+        .filter((snap) => snap.scale >= minScale && snap.scale <= maxScale && snap.distance <= snapTolerance)
+        .sort((a, b) => a.distance - b.distance);
+      if (resizeSnaps.length) scale = resizeSnaps[0].scale;
+      live.width = baseWidth * scale;
+      live.height = baseHeight * scale;
       box.style.width = live.width * rect.width + 'px';
       box.style.height = live.height * rect.height + 'px';
+      box.classList.toggle('gizmo-snapped', resizeSnaps.length > 0);
     }
     src.transform = { ...live };
     commit(false);
@@ -1118,13 +1375,22 @@ function renderGizmo() {
   const endDrag = () => {
     if (!mode) return;
     mode = null;
+    gizmoDragActive = false;
+    box.classList.remove('gizmo-snapped');
     commit(true);
+    renderGizmo();
   };
   box.addEventListener('pointerup', endDrag);
   box.addEventListener('pointercancel', endDrag);
 
   layer.appendChild(box);
 }
+
+if (typeof ResizeObserver !== 'undefined') {
+  const previewResizeObserver = new ResizeObserver(() => updatePreviewLayout());
+  previewResizeObserver.observe($('previewContainer'));
+}
+window.addEventListener('resize', updatePreviewLayout);
 
 // ============================================================
 // Preview Renderer (Zero-leak, ETag-cached, Backpressure-safe)
@@ -1158,8 +1424,7 @@ function syncPreviewStatus() {
   }
 }
 
-async function drawBlobToCanvas(blob) {
-  const canvas = $('previewCanvas');
+async function drawBlobToCanvas(blob, canvas = $('previewCanvas'), refreshLayout = true) {
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
   if (typeof createImageBitmap === 'function') {
@@ -1168,7 +1433,7 @@ async function drawBlobToCanvas(blob) {
       if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
         canvas.width = bitmap.width;
         canvas.height = bitmap.height;
-        renderGizmo();
+        if (refreshLayout) updatePreviewLayout();
       }
       ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     } finally {
@@ -1188,7 +1453,7 @@ async function drawBlobToCanvas(blob) {
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
-        renderGizmo();
+        if (refreshLayout) updatePreviewLayout();
       }
       ctx.drawImage(im, 0, 0, canvas.width, canvas.height);
     } finally {
@@ -1216,7 +1481,45 @@ async function startPreviewLoop() {
   const overlay = $('previewOverlay');
   const status = $('previewStatus');
   let lastEtag = null;
+  let lastWorkspaceEtag = null;
+  let lastWorkspaceFetchAt = 0;
+  let workspaceFetchPending = false;
+  let workspaceUnavailable = false;
   let okOnce = false;
+
+  async function refreshWorkspacePreview(now) {
+    if (workspaceFetchPending || now - lastWorkspaceFetchAt < 120) return;
+    lastWorkspaceFetchAt = now;
+    workspaceFetchPending = true;
+    try {
+      const headers = lastWorkspaceEtag ? { 'If-None-Match': lastWorkspaceEtag } : {};
+      const res = await fetch(`http://127.0.0.1:${previewPort}/workspace.jpg`, {
+        cache: 'no-store',
+        headers,
+      });
+      if (res.status === 304) {
+        workspaceUnavailable = false;
+        return;
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+      lastWorkspaceEtag = res.headers.get('ETag');
+      const rect = res.headers.get('X-Stage-Rect')?.split(',').map(Number);
+      if (rect?.length === 4 && rect.every(Number.isFinite)) previewStageRect = rect;
+      const blob = await res.blob();
+      await drawBlobToCanvas(blob, $('previewWorkspaceCanvas'), false);
+      workspacePreviewAvailable = true;
+      workspaceUnavailable = false;
+      updatePreviewLayout();
+    } catch (error) {
+      if (!workspaceUnavailable) {
+        console.warn('No se pudo actualizar la vista de desbordamiento:', error);
+      }
+      workspaceUnavailable = true;
+    } finally {
+      workspaceFetchPending = false;
+    }
+  }
 
   async function loop() {
     while (true) {
@@ -1225,6 +1528,7 @@ async function startPreviewLoop() {
       const started = performance.now();
 
       if (previewWanted && !document.hidden) {
+        void refreshWorkspacePreview(started);
         let drawn = false;
         try {
           const headers = lastEtag ? { 'If-None-Match': lastEtag } : {};
@@ -1240,8 +1544,10 @@ async function startPreviewLoop() {
             if (previewWanted) {
               await drawBlobToCanvas(blob);
               overlay.classList.add('hidden');
-              status.textContent = `Vista previa activa (${Math.round(blob.size / 1024)} KB)`;
-              status.style.color = '#8ee6c8';
+              status.textContent = workspaceUnavailable
+                ? 'Vista previa exterior pausada; se muestra la salida.'
+                : `Vista previa activa (${Math.round(blob.size / 1024)} KB)`;
+              status.style.color = workspaceUnavailable ? '#ffcc66' : '#8ee6c8';
               okOnce = true;
               drawn = true;
             }
@@ -1302,7 +1608,7 @@ async function addSourceOfKind(kind) {
     renderSources();
     syncPreviewStatus();
 
-    if (kind === 'window_capture') {
+    if (kind === 'window_capture' && windowPicker.mode === 'portal') {
       const updated = currentScene();
       const added = updated?.sources.find((s) => s.id === selectedSourceId);
       if (updated && added) await triggerPortalCapture('select_window_capture', updated, added);
@@ -1314,7 +1620,7 @@ async function addSourceOfKind(kind) {
 
 async function triggerPortalCapture(cmd, scene, source) {
   const msgEl = cmd === 'select_window_capture' ? $('windowTargetMsg') : $('targetMsg');
-  msgEl.textContent = 'Abriendo selector de COSMIC/PipeWire…';
+  msgEl.textContent = 'Abriendo selector de captura…';
   try {
     scenesState = await invokeCmd(cmd, {
       payload: { scene_id: scene.id, source_id: source.id },
@@ -1329,52 +1635,165 @@ async function triggerPortalCapture(cmd, scene, source) {
 
 function hideContextMenu() {
   const m = $('contextMenu');
-  if (m) m.style.display = 'none';
+  if (!m) return;
+  m.style.display = 'none';
+  m.setAttribute('aria-hidden', 'true');
+  contextMenuAnchor?.setAttribute('aria-expanded', 'false');
+  contextMenuAnchor = null;
 }
 
-function showContextMenu(x, y, items) {
+function restoreFocus(target) {
+  if (
+    target instanceof HTMLElement &&
+    target.isConnected &&
+    !target.closest('[hidden], [inert], [aria-hidden="true"]') &&
+    target.getClientRects().length
+  ) {
+    target.focus();
+  }
+}
+
+function hideContextMenuAndRestoreFocus() {
+  const target = contextMenuReturnFocus;
+  contextMenuReturnFocus = null;
+  hideContextMenu();
+  restoreFocus(target);
+}
+
+function showContextMenu(x, y, items, returnFocus = document.activeElement) {
   const m = $('contextMenu');
   if (!m) return;
   m.innerHTML = '';
+  contextMenuReturnFocus = returnFocus instanceof HTMLElement ? returnFocus : null;
+  contextMenuAnchor = contextMenuReturnFocus?.hasAttribute('aria-haspopup')
+    ? contextMenuReturnFocus
+    : null;
+  contextMenuAnchor?.setAttribute('aria-expanded', 'true');
   for (const it of items) {
-    const el = document.createElement('div');
+    const el = document.createElement('button');
+    el.type = 'button';
     el.className = 'ctx-item' + (it.danger ? ' ctx-danger' : '');
+    el.setAttribute('role', 'menuitem');
+    el.tabIndex = -1;
     el.textContent = it.label;
     el.onclick = (ev) => {
       ev.stopPropagation();
-      hideContextMenu();
+      hideContextMenuAndRestoreFocus();
       it.action();
     };
     m.appendChild(el);
   }
+  m.setAttribute('aria-hidden', 'false');
   m.style.display = 'block';
   const maxX = window.innerWidth - 205;
   const maxY = window.innerHeight - items.length * 34 - 16;
   m.style.left = Math.max(8, Math.min(x, maxX)) + 'px';
   m.style.top = Math.max(8, Math.min(y, maxY)) + 'px';
+  m.querySelector('[role="menuitem"]')?.focus();
+}
+
+function getModalFocusableElements(modal) {
+  return [...modal.querySelectorAll(
+    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+  )].filter((element) => element.getClientRects().length > 0);
+}
+
+function openModal(id, initialFocusSelector, returnFocusOverride = null) {
+  const modal = $(id);
+  if (!modal) return;
+  if (activeModal && activeModal !== modal) closeModal(activeModal, false);
+
+  let returnTarget = returnFocusOverride || document.activeElement;
+  const menu = returnTarget.closest?.('.menu-dropdown');
+  if (menu) returnTarget = document.getElementById(menu.getAttribute('aria-labelledby'));
+  modalReturnFocus = returnTarget instanceof HTMLElement ? returnTarget : null;
+  activeModal = modal;
+  modal.style.display = 'block';
+  modal.setAttribute('aria-hidden', 'false');
+  $('modalBackdrop').style.display = 'block';
+  $('modalBackdrop').setAttribute('aria-hidden', 'false');
+  const app = document.querySelector('.app');
+  if (app) {
+    app.inert = true;
+    app.setAttribute('aria-hidden', 'true');
+  }
+
+  const focusTarget =
+    (initialFocusSelector && modal.querySelector(initialFocusSelector)) ||
+    getModalFocusableElements(modal)[0] ||
+    modal;
+  focusTarget.focus();
+}
+
+function closeModal(modal, shouldRestoreFocus = true) {
+  if (!modal) return;
+  modal.style.display = 'none';
+  modal.setAttribute('aria-hidden', 'true');
+  if (activeModal !== modal) return;
+
+  activeModal = null;
+  $('modalBackdrop').style.display = 'none';
+  $('modalBackdrop').setAttribute('aria-hidden', 'true');
+  const app = document.querySelector('.app');
+  if (app) {
+    app.inert = false;
+    app.removeAttribute('aria-hidden');
+  }
+  const target = modalReturnFocus;
+  modalReturnFocus = null;
+  if (shouldRestoreFocus) restoreFocus(target);
+}
+
+function closeActiveModal() {
+  if (activeModal) closeModal(activeModal);
 }
 
 function openSettings() {
-  $('settingsModal').style.display = 'block';
-  $('modalBackdrop').style.display = 'block';
   hideContextMenu();
+  openModal('settingsModal', '#inputKind');
 }
 function closeSettings() {
-  $('settingsModal').style.display = 'none';
-  $('modalBackdrop').style.display = 'none';
+  closeModal($('settingsModal'));
 }
 function openAbout() {
-  $('aboutModal').style.display = 'block';
-  $('modalBackdrop').style.display = 'block';
   hideContextMenu();
+  openModal('aboutModal', '#btnCloseAbout');
 }
 function closeAbout() {
-  $('aboutModal').style.display = 'none';
-  $('modalBackdrop').style.display = 'none';
+  closeModal($('aboutModal'));
 }
-function closeMenus() {
+function openSourceProperties(scene, source) {
+  selectedSceneId = scene.id;
+  selectedSourceId = source.id;
+  renderSources();
+  const returnTarget = [...$('sourceList').querySelectorAll('.source-select')]
+    .find((button) => button.dataset.sourceId === source.id);
+  openModal('sourcePropertiesModal', '#btnCloseSourceProperties', returnTarget);
+}
+function closeSourceProperties() {
+  closeModal($('sourcePropertiesModal'));
+}
+function menuItems(menu) {
+  return [...menu.querySelectorAll('[role="menuitem"]:not(:disabled)')];
+}
+function focusMenuItem(menu, direction = 1) {
+  const items = menuItems(menu);
+  if (!items.length) return;
+  const activeIndex = items.indexOf(document.activeElement);
+  const index = activeIndex < 0
+    ? (direction < 0 ? items.length - 1 : 0)
+    : (activeIndex + direction + items.length) % items.length;
+  items[index].focus();
+}
+function closeMenus(returnFocus = false) {
+  const activeMenu = document.activeElement.closest?.('.menu-dropdown');
+  let returnTarget = null;
+  if (returnFocus && activeMenu) {
+    returnTarget = document.getElementById(activeMenu.getAttribute('aria-labelledby'));
+  }
   document.querySelectorAll('.menu-dropdown').forEach((d) => (d.hidden = true));
   document.querySelectorAll('.menu-trigger').forEach((t) => t.setAttribute('aria-expanded', 'false'));
+  if (returnFocus) restoreFocus(returnTarget);
 }
 function currentTauriWindow() {
   const win = window.__TAURI__?.window?.getCurrentWindow?.();
@@ -1402,12 +1821,31 @@ $('btnRecord').onclick = async () => {
   }
 };
 
-$('btnOpenFolder').onclick = () => invokeCmd('open_recordings_folder').catch((e) => alert(e));
+$('btnOpenFolder').onclick = async () => {
+  const btn = $('btnOpenFolder');
+  btn.disabled = true;
+  try {
+    const chosen = await invokeCmd('choose_recordings_folder');
+    if (!chosen) return;
+    lastConfig = lastConfig || {};
+    lastConfig.recordings_dir = chosen;
+    const status = $('recordingStatus');
+    status.classList.remove('error');
+    const recording = $('btnRecord').dataset.running === 'true';
+    status.textContent = recording
+      ? 'La próxima grabación se guardará en ' + chosen
+      : 'Los vídeos se guardarán en ' + chosen;
+  } catch (e) {
+    alert(e?.message || String(e));
+  } finally {
+    btn.disabled = false;
+  }
+};
 $('btnCloseSettings').onclick = closeSettings;
 $('btnCloseAbout').onclick = closeAbout;
+$('btnCloseSourceProperties').onclick = closeSourceProperties;
 $('modalBackdrop').onclick = () => {
-  closeSettings();
-  closeAbout();
+  closeActiveModal();
 };
 
 document.addEventListener('click', (ev) => {
@@ -1419,12 +1857,83 @@ document.addEventListener('click', (ev) => {
   if (!$('menubar').contains(ev.target)) closeMenus();
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return;
-  hideContextMenu();
-  closeMenus();
-  closeSettings();
-  closeAbout();
-  $('outputPanel')?.classList.remove('open');
+  if (activeModal) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeActiveModal();
+      return;
+    }
+    if (e.key === 'Tab') {
+      const focusable = getModalFocusableElements(activeModal);
+      if (!focusable.length) {
+        e.preventDefault();
+        activeModal.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && (document.activeElement === first || !activeModal.contains(document.activeElement))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (document.activeElement === last || !activeModal.contains(document.activeElement))) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+    return;
+  }
+
+  const contextMenu = $('contextMenu');
+  if (contextMenu?.style.display === 'block') {
+    const items = menuItems(contextMenu);
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      hideContextMenuAndRestoreFocus();
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      focusMenuItem(contextMenu, e.key === 'ArrowDown' ? 1 : -1);
+    } else if (e.key === 'Home' || e.key === 'End') {
+      e.preventDefault();
+      items[e.key === 'Home' ? 0 : items.length - 1]?.focus();
+    } else if (e.key === 'Tab') {
+      hideContextMenuAndRestoreFocus();
+    }
+    return;
+  }
+
+  const activeMenuItem = e.target.closest?.('.menu-dropdown [role="menuitem"]');
+  if (activeMenuItem) {
+    const menu = activeMenuItem.closest('.menu-dropdown');
+    const items = menuItems(menu);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      focusMenuItem(menu, e.key === 'ArrowDown' ? 1 : -1);
+      return;
+    }
+    if (e.key === 'Home' || e.key === 'End') {
+      e.preventDefault();
+      items[e.key === 'Home' ? 0 : items.length - 1]?.focus();
+      return;
+    }
+  }
+
+  const trigger = e.target.closest?.('.menu-trigger');
+  if (trigger && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    e.preventDefault();
+    const menu = trigger.parentElement.querySelector('.menu-dropdown');
+    if (menu.hidden) {
+      closeMenus();
+      menu.hidden = false;
+      trigger.setAttribute('aria-expanded', 'true');
+    }
+    focusMenuItem(menu, e.key === 'ArrowUp' ? -1 : 1);
+    return;
+  }
+  if (e.key === 'Escape') {
+    hideContextMenuAndRestoreFocus();
+    closeMenus(true);
+    $('outputPanel')?.classList.remove('open');
+  }
 });
 
 $('menubar').addEventListener('click', async (event) => {
@@ -1435,11 +1944,12 @@ $('menubar').addEventListener('click', async (event) => {
     closeMenus();
     dropdown.hidden = !shouldOpen;
     trigger.setAttribute('aria-expanded', String(shouldOpen));
+    if (shouldOpen) focusMenuItem(dropdown);
     return;
   }
   const item = event.target.closest('.menu-item');
   if (!item) return;
-  closeMenus();
+  closeMenus(true);
   try {
     switch (item.dataset.menuAction) {
       case 'record':
@@ -1521,15 +2031,20 @@ $('transitionSelect').onchange = async () => {
 $('btnAddSource').onclick = (event) => {
   event.stopPropagation();
   const bounds = $('btnAddSource').getBoundingClientRect();
-  showContextMenu(bounds.left, bounds.bottom + 4, [
+  const sourceItems = [
     { label: '🖥 Captura de pantalla / monitor', action: () => addSourceOfKind('screen_capture') },
-    { label: '🪟 Captura de ventana (PipeWire)', action: () => addSourceOfKind('window_capture') },
+  ];
+  if (windowPicker.mode !== 'unsupported') {
+    sourceItems.push({ label: '🪟 Captura de ventana', action: () => addSourceOfKind('window_capture') });
+  }
+  sourceItems.push(
     { label: '📷 Cámara web / Capturadora', action: () => addSourceOfKind('camera') },
     { label: '🖼 Imagen / Logo', action: () => addSourceOfKind('image') },
     { label: '🎬 Vídeo / Media en bucle', action: () => addSourceOfKind('media') },
     { label: '🔤 Texto / Banner', action: () => addSourceOfKind('text') },
     { label: '🎨 Fondo sólido / Barras', action: () => addSourceOfKind('color') },
-  ]);
+  );
+  showContextMenu(bounds.left, bounds.bottom + 4, sourceItems, $('btnAddSource'));
 };
 
 $('btnDelSource').onclick = () => {
@@ -1595,14 +2110,14 @@ $('btnApplyTarget').onclick = async () => {
   const scene = currentScene();
   const src = currentSource();
   if (!targetId || !scene || !src || src.kind !== 'screen_capture') return;
-  $('targetMsg').textContent = 'Aplicando monitor; confirma la pantalla en COSMIC si aparece el selector…';
+  $('targetMsg').textContent = 'Aplicando monitor…';
   try {
     const target = await invokeCmd('set_capture_target', {
       payload: { target_id: targetId, scene_id: scene.id, source_id: src.id },
     });
     await loadScenes();
     $('targetMsg').textContent = scenesState.portal_active_sources?.includes(src.id)
-      ? 'Captura fluida PipeWire activa.'
+      ? 'Captura de monitor activa.'
       : 'Monitor: ' + target.id;
   } catch (e) {
     $('targetMsg').textContent = 'Error: ' + (e.message || e);
@@ -1612,8 +2127,44 @@ $('btnApplyTarget').onclick = async () => {
 $('btnSelectWindow').onclick = async () => {
   const scene = currentScene();
   const src = currentSource();
-  if (scene && src && src.kind === 'window_capture') {
-    await triggerPortalCapture('select_window_capture', scene, src);
+  if (!scene || !src || src.kind !== 'window_capture') return;
+  if (windowPicker.mode === 'unsupported') return;
+  if (windowPicker.mode === 'list') {
+    try {
+      windowPicker = (await invokeCmd('get_window_picker')) || windowPicker;
+      updateSourceProps();
+    } catch (_) {}
+    return;
+  }
+  await triggerPortalCapture('select_window_capture', scene, src);
+};
+
+$('btnApplyWindow').onclick = async () => {
+  const scene = currentScene();
+  const src = currentSource();
+  if (!scene || !src || src.kind !== 'window_capture') return;
+  const title = $('windowSelect')?.value;
+  if (!title) {
+    $('windowListMsg').textContent = 'Elige una ventana primero.';
+    return;
+  }
+  try {
+    await saveSourcePatch(scene, src, {
+      settings: { ...(src.settings || {}), device: title },
+    });
+    $('windowListMsg').textContent = 'Iniciando captura…';
+    try {
+      scenesState = await invokeCmd('select_window_capture', {
+        payload: { scene_id: scene.id, source_id: src.id },
+      });
+      renderScenes();
+      renderSources();
+      syncPreviewStatus();
+    } catch (e) {
+      $('windowListMsg').textContent = 'Error: ' + (e.message || e);
+    }
+  } catch (e) {
+    alert(e.message || e);
   }
 };
 
@@ -1742,12 +2293,22 @@ function updateDockColumns() {
   dock.style.gridTemplateColumns = `${tracks[0]} 8px ${tracks[1]} 8px ${tracks[2]} 8px minmax(185px, 0.95fr)`;
 }
 
-function enableSplitter(handle, axis, sign, getValue, setValue, storageKey) {
+const splitterRefreshers = [];
+function enableSplitter(handle, axis, sign, getValue, setValue, storageKey, getBounds) {
   if (!handle) return;
   const coord = (ev) => (axis === 'x' ? ev.clientX : ev.clientY);
   let startCoord = 0;
   let startVal = 0;
   let dragging = false;
+
+  const updateAria = () => {
+    const { min, max } = getBounds();
+    handle.setAttribute('aria-valuemin', String(Math.round(min)));
+    handle.setAttribute('aria-valuemax', String(Math.round(max)));
+    handle.setAttribute('aria-valuenow', String(Math.round(getValue())));
+    handle.setAttribute('aria-valuetext', `${Math.round(getValue())} píxeles`);
+  };
+  splitterRefreshers.push(updateAria);
 
   const finish = () => {
     if (!dragging) return;
@@ -1756,7 +2317,22 @@ function enableSplitter(handle, axis, sign, getValue, setValue, storageKey) {
     document.body.style.userSelect = '';
     document.body.style.cursor = '';
     localStorage.setItem(storageKey, String(Math.round(getValue())));
+    updateAria();
   };
+
+  handle.addEventListener('keydown', (ev) => {
+    const movement = axis === 'x'
+      ? (ev.key === 'ArrowRight' ? 1 : ev.key === 'ArrowLeft' ? -1 : 0)
+      : (ev.key === 'ArrowDown' ? 1 : ev.key === 'ArrowUp' ? -1 : 0);
+    if (!movement) return;
+    ev.preventDefault();
+    const { min, max } = getBounds();
+    const step = ev.shiftKey ? 64 : 16;
+    const next = Math.max(min, Math.min(max, getValue() + movement * sign * step));
+    setValue(next);
+    localStorage.setItem(storageKey, String(Math.round(getValue())));
+    updateAria();
+  });
 
   handle.addEventListener('pointerdown', (ev) => {
     if (ev.button !== 0) return;
@@ -1770,15 +2346,27 @@ function enableSplitter(handle, axis, sign, getValue, setValue, storageKey) {
     handle.setPointerCapture(ev.pointerId);
   });
   handle.addEventListener('pointermove', (ev) => {
-    if (dragging) setValue(startVal + (coord(ev) - startCoord) * sign);
+    if (dragging) {
+      setValue(startVal + (coord(ev) - startCoord) * sign);
+      updateAria();
+    }
   });
   handle.addEventListener('pointerup', finish);
   handle.addEventListener('pointercancel', finish);
+  updateAria();
 }
 
 setDockHeight(dockHeight);
 updateDockColumns();
-enableSplitter($('dockHeightSplitter'), 'y', -1, () => dockHeight, setDockHeight, 'pingulive-dock-height');
+enableSplitter(
+  $('dockHeightSplitter'),
+  'y',
+  -1,
+  () => dockHeight,
+  setDockHeight,
+  'pingulive-dock-height',
+  () => ({ min: 210, max: Math.max(210, mainCard.clientHeight - 200) })
+);
 enableSplitter(
   $('dockWidthSplitter'),
   'x',
@@ -1788,7 +2376,8 @@ enableSplitter(
     colWidths[0] = Math.max(140, Math.min(dock.clientWidth - 520, w));
     updateDockColumns();
   },
-  'pingulive-col-0'
+  'pingulive-col-0',
+  () => ({ min: 140, max: Math.max(140, dock.clientWidth - 520) })
 );
 enableSplitter(
   $('dockSourcesSplitter'),
@@ -1799,7 +2388,8 @@ enableSplitter(
     colWidths[1] = Math.max(200, Math.min(dock.clientWidth - 460, w));
     updateDockColumns();
   },
-  'pingulive-col-1'
+  'pingulive-col-1',
+  () => ({ min: 200, max: Math.max(200, dock.clientWidth - 460) })
 );
 enableSplitter(
   $('dockMixerSplitter'),
@@ -1810,12 +2400,14 @@ enableSplitter(
     colWidths[2] = Math.max(180, Math.min(dock.clientWidth - 480, w));
     updateDockColumns();
   },
-  'pingulive-col-2'
+  'pingulive-col-2',
+  () => ({ min: 180, max: Math.max(180, dock.clientWidth - 480) })
 );
 
 window.addEventListener('resize', () => {
   setDockHeight(dockHeight);
   renderGizmo();
+  splitterRefreshers.forEach((refresh) => refresh());
 });
 
 // Boot sequence

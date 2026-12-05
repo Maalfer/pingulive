@@ -6,6 +6,8 @@ mod preview;
 mod recording;
 mod stream;
 mod window_capture;
+#[cfg(target_os = "windows")]
+mod wasapi_loopback;
 
 use audio::{AudioLevelsSnapshot, AudioMeterManager};
 use compositor::{CameraDevice, CaptureTarget, Compositor};
@@ -69,6 +71,7 @@ async fn get_system_stats(state: State<'_, AppState>) -> Result<SystemStats, Str
     })
 }
 
+#[cfg(target_os = "linux")]
 fn read_cpu_sample() -> anyhow::Result<CpuSample> {
     let s = std::fs::read_to_string("/proc/stat")?;
     let line = s
@@ -82,6 +85,51 @@ fn read_cpu_sample() -> anyhow::Result<CpuSample> {
         .collect();
     let idle = parts.get(3).copied().unwrap_or(0) + parts.get(4).copied().unwrap_or(0);
     let total: u64 = parts.iter().sum();
+    Ok(CpuSample { idle, total })
+}
+
+#[cfg(target_os = "windows")]
+fn read_cpu_sample() -> anyhow::Result<CpuSample> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::GetSystemTimes;
+    unsafe {
+        let mut idle = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        GetSystemTimes(
+            Some(&mut idle as *mut FILETIME),
+            Some(&mut kernel as *mut FILETIME),
+            Some(&mut user as *mut FILETIME),
+        )
+        .map_err(|e| anyhow::anyhow!("GetSystemTimes: {e}"))?;
+        let ft = |f: &FILETIME| ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64;
+        // El tiempo de kernel ya incluye el tiempo idle.
+        Ok(CpuSample {
+            idle: ft(&idle),
+            total: ft(&kernel) + ft(&user),
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn read_cpu_sample() -> anyhow::Result<CpuSample> {
+    // kern.cp_time: user nice sys idle (ticks del kernel)
+    let output = std::process::Command::new("sysctl")
+        .args(["-n", "kern.cp_time"])
+        .output()?;
+    if !output.status.success() {
+        return Err(anyhow::anyhow!("sysctl kern.cp_time falló"));
+    }
+    let s = String::from_utf8_lossy(&output.stdout);
+    let parts: Vec<u64> = s
+        .split_whitespace()
+        .filter_map(|x| x.parse::<u64>().ok())
+        .collect();
+    if parts.len() < 4 {
+        return Err(anyhow::anyhow!("salida de sysctl inesperada"));
+    }
+    let idle = parts[3];
+    let total: u64 = parts[..4].iter().sum();
     Ok(CpuSample { idle, total })
 }
 
@@ -114,6 +162,7 @@ pub struct PublicConfig {
     pub audio: AudioConfig,
     pub transition: TransitionKind,
     pub transition_duration_ms: u32,
+    pub recordings_dir: String,
     pub twitch: PublicPlatform,
     pub youtube: PublicPlatform,
     pub twitter: PublicPlatform,
@@ -146,6 +195,7 @@ fn to_public(cfg: &AppConfig) -> PublicConfig {
         audio: cfg.audio.clone(),
         transition: cfg.transition,
         transition_duration_ms: cfg.transition_duration_ms,
+        recordings_dir: cfg.recordings_dir.clone(),
         twitch: map(&cfg.twitch),
         youtube: map(&cfg.youtube),
         twitter: map(&cfg.twitter),
@@ -224,11 +274,7 @@ async fn start_recording(
 ) -> Result<RecordingSnapshot, String> {
     let cfg = state.config.lock().await.clone();
     state.compositor.sync_config(&cfg).await;
-    let output_dir = app
-        .path()
-        .video_dir()
-        .map_err(|e| format!("No se encontró la carpeta de vídeos: {e}"))?
-        .join("Pingulive");
+    let output_dir = resolve_recordings_dir(&app, &cfg)?;
     let comp = (cfg.input.kind == "scene").then(|| state.compositor.clone());
     state
         .recording
@@ -252,17 +298,206 @@ async fn get_recording_status(state: State<'_, AppState>) -> Result<RecordingSna
 }
 
 #[tauri::command]
-async fn open_recordings_folder(app: tauri::AppHandle) -> Result<(), String> {
-    let output_dir = app
+async fn open_recordings_folder(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let output_dir = {
+        let cfg = state.config.lock().await;
+        resolve_recordings_dir(&app, &cfg)?
+    };
+    std::fs::create_dir_all(&output_dir).map_err(|e| e.to_string())?;
+    open_path_in_file_manager(&output_dir)
+}
+
+#[tauri::command]
+async fn choose_recordings_folder(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    let current = {
+        let cfg = state.config.lock().await;
+        resolve_recordings_dir(&app, &cfg)?
+    };
+    let Some(picked) = pick_directory(&dialog_start_dir(&current)).await? else {
+        return Ok(None);
+    };
+    if !picked.is_dir() {
+        return Err("La ruta elegida no es una carpeta.".to_string());
+    }
+    let picked = picked.canonicalize().unwrap_or(picked);
+    ensure_dir_writable(&picked)?;
+    let display = picked.display().to_string();
+    let mut cfg = state.config.lock().await;
+    cfg.recordings_dir = display.clone();
+    cfg.save(&state.config_path).map_err(|e| e.to_string())?;
+    Ok(Some(display))
+}
+
+fn resolve_recordings_dir(app: &tauri::AppHandle, cfg: &AppConfig) -> Result<PathBuf, String> {
+    let custom = cfg.recordings_dir.trim();
+    if !custom.is_empty() {
+        return Ok(PathBuf::from(custom));
+    }
+    Ok(app
         .path()
         .video_dir()
         .map_err(|e| format!("No se encontró la carpeta de vídeos: {e}"))?
-        .join("Pingulive");
-    std::fs::create_dir_all(&output_dir).map_err(|e| e.to_string())?;
+        .join("Pingulive"))
+}
+
+fn dialog_start_dir(path: &std::path::Path) -> PathBuf {
+    let mut cursor = path.to_path_buf();
+    loop {
+        if cursor.is_dir() {
+            return cursor;
+        }
+        if !cursor.pop() {
+            return PathBuf::from(".");
+        }
+    }
+}
+
+fn ensure_dir_writable(dir: &std::path::Path) -> Result<(), String> {
+    let probe = dir.join(".pingulive-write-test");
+    std::fs::write(&probe, b"").map_err(|e| {
+        format!(
+            "No se puede escribir en {}: {e}",
+            dir.display()
+        )
+    })?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+async fn pick_directory(initial: &std::path::Path) -> Result<Option<PathBuf>, String> {
+    use ashpd::desktop::file_chooser::SelectedFiles;
+    use ashpd::desktop::ResponseError;
+
+    let request = SelectedFiles::open_file()
+        .title("Carpeta de grabaciones")
+        .accept_label("Seleccionar")
+        .modal(true)
+        .directory(true)
+        .current_folder(Some(initial))
+        .map_err(|e| format!("No se pudo preparar el selector de carpetas: {e}"))?
+        .send()
+        .await
+        .map_err(|e| {
+            if is_folder_dialog_cancelled(&e) {
+                String::new()
+            } else {
+                format!("No se pudo abrir el selector de carpetas: {e}")
+            }
+        });
+    let request = match request {
+        Ok(request) => request,
+        Err(message) if message.is_empty() => return Ok(None),
+        Err(message) => return Err(message),
+    };
+    let files = request.response().map_err(|e| {
+        if matches!(e, ashpd::Error::Response(ResponseError::Cancelled)) {
+            String::new()
+        } else {
+            format!("No se pudo elegir la carpeta: {e}")
+        }
+    });
+    let files = match files {
+        Ok(files) => files,
+        Err(message) if message.is_empty() => return Ok(None),
+        Err(message) => return Err(message),
+    };
+    let Some(uri) = files.uris().first() else {
+        return Ok(None);
+    };
+    uri_to_path(uri.as_str()).map(Some)
+}
+
+#[cfg(target_os = "linux")]
+fn is_folder_dialog_cancelled(err: &ashpd::Error) -> bool {
+    use ashpd::desktop::ResponseError;
+    matches!(
+        err,
+        ashpd::Error::Response(ResponseError::Cancelled)
+            | ashpd::Error::Portal(ashpd::PortalError::Cancelled(_))
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn pick_directory(initial: &std::path::Path) -> Result<Option<PathBuf>, String> {
+    let initial = initial.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_title("Carpeta de grabaciones")
+            .set_directory(&initial)
+            .pick_folder()
+    })
+    .await
+    .map_err(|e| format!("No se pudo abrir el selector de carpetas: {e}"))
+}
+
+fn uri_to_path(uri: &str) -> Result<PathBuf, String> {
+    let rest = uri
+        .strip_prefix("file://")
+        .ok_or_else(|| format!("URI de carpeta no reconocida: {uri}"))?;
+    let path_part = rest.strip_prefix("localhost").unwrap_or(rest);
+    let decoded = percent_decode(path_part)?;
+    if decoded.is_empty() {
+        return Err(format!("URI de carpeta no reconocida: {uri}"));
+    }
+    // file:///C:/Users queda como /C:/Users.
+    if let Some(windows) = decoded.strip_prefix('/') {
+        if windows.len() >= 3 && windows.as_bytes()[1] == b':' {
+            return Ok(PathBuf::from(windows));
+        }
+    }
+    Ok(PathBuf::from(decoded))
+}
+
+fn percent_decode(input: &str) -> Result<String, String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+            if let Ok(value) = u8::from_str_radix(hex, 16) {
+                out.push(value);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).map_err(|_| "La ruta elegida no es UTF-8".to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn open_path_in_file_manager(path: &std::path::Path) -> Result<(), String> {
     std::process::Command::new("xdg-open")
-        .arg(&output_dir)
+        .arg(path)
         .spawn()
         .map_err(|e| format!("No se pudo abrir el gestor de archivos: {e}"))?;
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn open_path_in_file_manager(path: &std::path::Path) -> Result<(), String> {
+    std::process::Command::new("explorer")
+        .arg(path)
+        .spawn()
+        .map_err(|e| format!("No se pudo abrir el Explorador: {e}"))?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn open_path_in_file_manager(path: &std::path::Path) -> Result<(), String> {
+    std::process::Command::new("open")
+        .arg(path)
+        .spawn()
+        .map_err(|e| format!("No se pudo abrir Finder: {e}"))?;
     Ok(())
 }
 
@@ -309,7 +544,10 @@ async fn update_config(
         cfg.clone()
     };
     state.compositor.sync_config(&updated_cfg).await;
-    state.audio_meter.sync(&updated_cfg.audio).await;
+    state
+        .audio_meter
+        .sync(&updated_cfg.audio, &updated_cfg.encoding.ffmpeg_path)
+        .await;
     Ok(to_public(&updated_cfg))
 }
 
@@ -324,7 +562,11 @@ async fn update_audio(
         cfg.save(&state.config_path).map_err(|e| e.to_string())?;
         to_public(&cfg)
     };
-    state.audio_meter.sync(&audio).await;
+    let ffmpeg_path = {
+        let cfg = state.config.lock().await;
+        cfg.encoding.ffmpeg_path.clone()
+    };
+    state.audio_meter.sync(&audio, &ffmpeg_path).await;
     Ok(public)
 }
 
@@ -334,10 +576,7 @@ async fn get_audio_levels(state: State<'_, AppState>) -> Result<AudioLevelsSnaps
 }
 
 #[tauri::command]
-async fn toggle_platform(
-    state: State<'_, AppState>,
-    name: String,
-) -> Result<PublicConfig, String> {
+async fn toggle_platform(state: State<'_, AppState>, name: String) -> Result<PublicConfig, String> {
     let mut cfg = state.config.lock().await;
     let p = cfg
         .platform_by_key_mut(&name)
@@ -541,6 +780,36 @@ async fn update_source(
 }
 
 #[derive(Deserialize)]
+pub struct PreviewSourceTransformPayload {
+    pub scene_id: String,
+    pub source_id: String,
+    pub transform: SourceTransform,
+}
+
+#[tauri::command]
+async fn preview_source_transform(
+    state: State<'_, AppState>,
+    payload: PreviewSourceTransformPayload,
+) -> Result<(), String> {
+    let transform = payload.transform.clamped();
+    let cfg_clone = {
+        let mut cfg = state.config.lock().await;
+        if !cfg.update_source(
+            &payload.scene_id,
+            &payload.source_id,
+            None,
+            Some(transform),
+            None,
+        ) {
+            return Err("Fuente no encontrada".to_string());
+        }
+        cfg.clone()
+    };
+    state.compositor.sync_config(&cfg_clone).await;
+    Ok(())
+}
+
+#[derive(Deserialize)]
 pub struct MoveSourcePayload {
     pub scene_id: String,
     pub source_id: String,
@@ -618,19 +887,38 @@ async fn set_active_source(
 }
 
 #[tauri::command]
-async fn list_capture_targets() -> Result<Vec<CaptureTarget>, String> {
-    let display_name = std::env::var("DISPLAY").unwrap_or_else(|_| ":0.0".to_string());
-    Ok(compositor::list_capture_targets(&display_name))
+async fn list_capture_targets(state: State<'_, AppState>) -> Result<Vec<CaptureTarget>, String> {
+    let (display_name, ffmpeg_path) = {
+        let cfg = state.config.lock().await;
+        (
+            std::env::var("DISPLAY").unwrap_or_else(|_| ":0.0".to_string()),
+            cfg.encoding.ffmpeg_path.clone(),
+        )
+    };
+    Ok(compositor::list_capture_targets(&display_name, &ffmpeg_path))
 }
 
 #[tauri::command]
-async fn list_cameras() -> Result<Vec<CameraDevice>, String> {
-    Ok(compositor::list_camera_devices())
+async fn list_cameras(state: State<'_, AppState>) -> Result<Vec<CameraDevice>, String> {
+    let ffmpeg_path = {
+        let cfg = state.config.lock().await;
+        cfg.encoding.ffmpeg_path.clone()
+    };
+    Ok(compositor::list_camera_devices(&ffmpeg_path))
 }
 
 #[tauri::command]
-async fn list_audio_devices() -> Result<Vec<audio::AudioDevice>, String> {
-    Ok(audio::list_audio_devices())
+async fn list_audio_devices(state: State<'_, AppState>) -> Result<Vec<audio::AudioDevice>, String> {
+    let ffmpeg_path = {
+        let cfg = state.config.lock().await;
+        cfg.encoding.ffmpeg_path.clone()
+    };
+    Ok(audio::list_audio_devices(&ffmpeg_path))
+}
+
+#[tauri::command]
+async fn get_window_picker() -> Result<window_capture::WindowPickerInfo, String> {
+    Ok(window_capture::window_picker_info())
 }
 
 #[tauri::command]
@@ -654,8 +942,14 @@ async fn set_capture_target(
     state: State<'_, AppState>,
     payload: SetCaptureTargetPayload,
 ) -> Result<CaptureTarget, String> {
-    let display_name = std::env::var("DISPLAY").unwrap_or_else(|_| ":0.0".to_string());
-    let targets = compositor::list_capture_targets(&display_name);
+    let (display_name, ffmpeg_path) = {
+        let cfg = state.config.lock().await;
+        (
+            std::env::var("DISPLAY").unwrap_or_else(|_| ":0.0".to_string()),
+            cfg.encoding.ffmpeg_path.clone(),
+        )
+    };
+    let targets = compositor::list_capture_targets(&display_name, &ffmpeg_path);
     let target = targets
         .into_iter()
         .find(|t| t.id == payload.target_id)
@@ -694,9 +988,7 @@ async fn set_capture_target(
             scene_id: payload.scene_id,
             source_id: payload.source_id,
         };
-        if let Err(error) =
-            start_portal_source(&state, &source_payload, "screen_capture").await
-        {
+        if let Err(error) = start_portal_source(&state, &source_payload, "screen_capture").await {
             state.compositor.sync_config(&cfg_clone).await;
             return Err(format!(
                 "No se pudo iniciar la captura fluida de PipeWire; se usa la captura COSMIC de respaldo: {error}"
@@ -790,10 +1082,7 @@ async fn get_preview_frame(state: State<'_, AppState>) -> Result<String, String>
 }
 
 #[allow(dead_code)]
-fn preferred_capture_target(
-    cfg: &AppConfig,
-    targets: &[CaptureTarget],
-) -> Option<CaptureTarget> {
+fn preferred_capture_target(cfg: &AppConfig, targets: &[CaptureTarget]) -> Option<CaptureTarget> {
     let preferred_id = cfg
         .active_capture_source()
         .filter(|source| source.kind == "screen_capture")
@@ -862,6 +1151,7 @@ pub fn run() {
             stop_recording,
             get_recording_status,
             open_recordings_folder,
+            choose_recordings_folder,
             get_config,
             update_config,
             update_audio,
@@ -874,6 +1164,7 @@ pub fn run() {
             set_active_scene,
             add_source,
             update_source,
+            preview_source_transform,
             move_source,
             remove_source,
             toggle_source,
@@ -881,6 +1172,7 @@ pub fn run() {
             list_capture_targets,
             list_cameras,
             list_audio_devices,
+            get_window_picker,
             get_gpu_capability,
             set_capture_target,
             select_window_capture,
@@ -896,7 +1188,9 @@ pub fn run() {
                 }
             });
             tauri::async_runtime::spawn(async move {
-                meter_for_setup.sync(&initial_cfg.audio).await;
+                meter_for_setup
+                    .sync(&initial_cfg.audio, &initial_cfg.encoding.ffmpeg_path)
+                    .await;
                 comp_for_loop.sync_config(&initial_cfg).await;
                 comp_for_loop.run_loop().await;
             });

@@ -58,11 +58,8 @@ impl StreamManager {
             }
         }
 
-        let targets: Vec<PlatformConfig> = config
-            .enabled_platforms()
-            .into_iter()
-            .cloned()
-            .collect();
+        let targets: Vec<PlatformConfig> =
+            config.enabled_platforms().into_iter().cloned().collect();
 
         if targets.is_empty() {
             return Err(anyhow!(
@@ -105,10 +102,8 @@ impl StreamManager {
                     let mut guard = inner_for_exit.lock().await;
                     guard.controller = None;
                     if let Some(err) = exit_err {
-                        guard.last_error = Some(format!(
-                            "{err} (salidas: {}).",
-                            outputs_for_exit.join(", ")
-                        ));
+                        guard.last_error =
+                            Some(format!("{err} (salidas: {}).", outputs_for_exit.join(", ")));
                     }
                 });
             },
@@ -240,10 +235,7 @@ mod tests {
     #[test]
     fn redacts_rtmp_stream_keys_from_logs() {
         let raw = "rtmps://ca.pscp.tv:443/x/secret_key_123 failed";
-        assert_eq!(
-            redact_line(raw),
-            "rtmps://ca.pscp.tv:443/x/**** failed"
-        );
+        assert_eq!(redact_line(raw), "rtmps://ca.pscp.tv:443/x/**** failed");
     }
 
     #[tokio::test]
@@ -254,7 +246,11 @@ mod tests {
         cfg.twitch.stream_key = "tw_123".to_string();
         cfg.youtube.enabled = true;
         cfg.youtube.stream_key = "yt_456".to_string();
-        let targets = cfg.enabled_platforms().into_iter().cloned().collect::<Vec<_>>();
+        let targets = cfg
+            .enabled_platforms()
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>();
         let (cmd, needs_stdin) = build_stream_command(&cfg, &targets).await.unwrap();
         assert!(!needs_stdin);
         let args: Vec<String> = cmd

@@ -1,7 +1,6 @@
+use super::{CaptureKind, EndedCallback, FrameCallback, RawVideoFrame};
 use anyhow::{anyhow, Context, Result};
-use ashpd::desktop::screencast::{
-    CursorMode, Screencast, SelectSourcesOptions, SourceType,
-};
+use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
 use ashpd::desktop::PersistMode;
 use pipewire as pw;
 use pw::{properties::properties, spa};
@@ -11,30 +10,14 @@ use std::sync::{mpsc, Arc, Once};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone)]
-pub struct RawVideoFrame {
-    pub width: u32,
-    pub height: u32,
-    pub data: Arc<Vec<u8>>, // RGBA8
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PortalCaptureKind {
-    Window,
-    Monitor,
-}
-
-pub type FrameCallback = Arc<dyn Fn(RawVideoFrame) + Send + Sync>;
-pub type EndedCallback = Box<dyn FnOnce() + Send>;
-
-pub struct CaptureHandle {
+pub struct PortalCapture {
     session: ashpd::desktop::Session<Screencast>,
     cancelled: Arc<AtomicBool>,
     pub restore_token: Option<String>,
     _worker: JoinHandle<()>,
 }
 
-impl CaptureHandle {
+impl PortalCapture {
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
     }
@@ -47,19 +30,19 @@ impl CaptureHandle {
     }
 }
 
-impl Drop for CaptureHandle {
+impl Drop for PortalCapture {
     fn drop(&mut self) {
         self.cancel();
     }
 }
 
-pub async fn start_portal_capture(
-    kind: PortalCaptureKind,
+pub async fn start(
+    kind: CaptureKind,
     restore_token: Option<String>,
     fps_limit: Arc<AtomicU32>,
     on_frame: FrameCallback,
     on_ended: EndedCallback,
-) -> Result<CaptureHandle> {
+) -> Result<PortalCapture> {
     let portal = Screencast::new()
         .await
         .context("El portal ScreenCast de COSMIC/Wayland no está disponible")?;
@@ -69,8 +52,8 @@ pub async fn start_portal_capture(
         .context("No se pudieron consultar los tipos de captura disponibles")?;
 
     let (required_type, label) = match kind {
-        PortalCaptureKind::Window => (SourceType::WINDOW, "ventanas"),
-        PortalCaptureKind::Monitor => (SourceType::MONITOR, "monitores"),
+        CaptureKind::Window => (SourceType::WINDOW, "ventanas"),
+        CaptureKind::Monitor => (SourceType::MONITOR, "monitores"),
     };
     if !source_types.contains(required_type) {
         return Err(anyhow!(
@@ -145,7 +128,7 @@ pub async fn start_portal_capture(
             .await
             .context("Falló la espera del lector PipeWire")?;
     match readiness {
-        Ok(Ok(())) => Ok(CaptureHandle {
+        Ok(Ok(())) => Ok(PortalCapture {
             session,
             cancelled,
             restore_token: new_token,
@@ -198,8 +181,8 @@ fn run_pipewire_capture(
 
     let mainloop = pw::main_loop::MainLoop::new(None)
         .context("No se pudo crear el bucle principal PipeWire")?;
-    let context = pw::context::Context::new(&mainloop)
-        .context("No se pudo crear el contexto PipeWire")?;
+    let context =
+        pw::context::Context::new(&mainloop).context("No se pudo crear el contexto PipeWire")?;
     let core = context
         .connect_fd(remote_fd, None)
         .context("No se pudo conectar al PipeWire del portal")?;
@@ -301,7 +284,11 @@ fn run_pipewire_capture(
             };
             let (offset, chunk_size, stride) = {
                 let chunk = frame_data.chunk();
-                (chunk.offset() as usize, chunk.size() as usize, chunk.stride())
+                (
+                    chunk.offset() as usize,
+                    chunk.size() as usize,
+                    chunk.stride(),
+                )
             };
             let Some(bytes) = frame_data.data() else {
                 return;
@@ -414,7 +401,9 @@ fn frame_to_rgba(
     let size = format.size();
     let (width, height) = (size.width as usize, size.height as usize);
     if width == 0 || height == 0 || width > 8192 || height > 8192 {
-        return Err(anyhow!("dimensiones de fotograma inválidas: {width}x{height}"));
+        return Err(anyhow!(
+            "dimensiones de fotograma inválidas: {width}x{height}"
+        ));
     }
     let row_bytes = width
         .checked_mul(4)
@@ -449,7 +438,8 @@ fn frame_to_rgba(
     for dy in 0..out_h {
         let y = dy * step;
         let source_y = if stride < 0 { height - 1 - y } else { y };
-        let src_row = &data[offset + source_y * stride_bytes..offset + source_y * stride_bytes + row_bytes];
+        let src_row =
+            &data[offset + source_y * stride_bytes..offset + source_y * stride_bytes + row_bytes];
         let dst_row = &mut rgba[dy * out_w * 4..(dy + 1) * out_w * 4];
 
         if step == 1 {

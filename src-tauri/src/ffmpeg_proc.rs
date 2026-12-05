@@ -209,7 +209,12 @@ pub async fn configure_pipeline(
                 "-i",
                 "pipe:0",
             ]);
-            audio::configure_scene_audio_inputs(cmd, &config.audio, 1)
+            audio::configure_scene_audio_inputs(
+                cmd,
+                &config.audio,
+                1,
+                &config.encoding.ffmpeg_path,
+            )
         }
         "test" => {
             let size = format!("{w}x{h}");
@@ -275,7 +280,9 @@ pub async fn configure_pipeline(
     let has_filter_complex = map_args.iter().any(|a| a == "-filter_complex");
     let gpu = match encoder {
         RecordingEncoder::Cpu => None,
-        RecordingEncoder::Gpu => Some(detect_gpu_encoder_cached(&config.encoding.ffmpeg_path).await?),
+        RecordingEncoder::Gpu => {
+            Some(detect_gpu_encoder_cached(&config.encoding.ffmpeg_path).await?)
+        }
     };
 
     // Apply VAAPI device BEFORE inputs? Actually ffmpeg accepts -vaapi_device before -c:v or globally.
@@ -400,9 +407,7 @@ pub fn redact_line(line: &str) -> String {
         while let Some(pos) = out[search_from..].find(proto) {
             let start = search_from + pos;
             let end = out[start..]
-                .find(|c: char| {
-                    c.is_whitespace() || c == '"' || c == '\'' || c == ']' || c == '['
-                })
+                .find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == ']' || c == '[')
                 .map(|i| start + i)
                 .unwrap_or(out.len());
             let token = &out[start..end];
@@ -518,6 +523,7 @@ where
     })
 }
 
+#[allow(unused_variables)] // pid solo se usa en Unix (SIGINT)
 async fn run_child_supervisor(
     mut child: Child,
     pid: Option<u32>,
@@ -536,21 +542,30 @@ async fn run_child_supervisor(
         Ok(done_tx) = stop_rx => {
             if let Some(f) = feeder { f.abort(); }
             #[cfg(unix)]
-            if let Some(pid) = pid {
-                send_sigint(pid as i32);
-            }
-            let wait_res = tokio::time::timeout(Duration::from_secs(4), child.wait()).await;
-            let msg = match wait_res {
-                Ok(Ok(_)) => None,
-                Ok(Err(e)) => {
-                    let _ = child.kill().await;
-                    Some(format!("Error al finalizar ffmpeg: {e}"))
+            let msg = {
+                if let Some(pid) = pid {
+                    send_sigint(pid as i32);
                 }
-                Err(_) => {
-                    let _ = child.kill().await;
-                    let _ = child.wait().await;
-                    Some("ffmpeg tardó demasiado y se cerró a la fuerza.".to_string())
+                let wait_res = tokio::time::timeout(Duration::from_secs(4), child.wait()).await;
+                match wait_res {
+                    Ok(Ok(_)) => None,
+                    Ok(Err(e)) => {
+                        let _ = child.kill().await;
+                        Some(format!("Error al finalizar ffmpeg: {e}"))
+                    }
+                    Err(_) => {
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                        Some("ffmpeg tardó demasiado y se cerró a la fuerza.".to_string())
+                    }
                 }
+            };
+            // En Windows/macOS no hay SIGINT portable: se termina el proceso.
+            #[cfg(not(unix))]
+            let msg = {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                None
             };
             let _ = done_tx.send(());
             msg

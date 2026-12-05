@@ -21,12 +21,16 @@ pub fn bind_preview_listener(preferred_port: u16) -> Result<(std::net::TcpListen
     Ok((listener, port))
 }
 
-pub async fn serve_preview(compositor: Compositor, std_listener: std::net::TcpListener) -> Result<()> {
+pub async fn serve_preview(
+    compositor: Compositor,
+    std_listener: std::net::TcpListener,
+) -> Result<()> {
     let listener = tokio::net::TcpListener::from_std(std_listener)?;
     let port = listener.local_addr()?.port();
     let app = Router::new()
         .route("/preview", get(preview_stream))
         .route("/preview.jpg", get(preview_jpg))
+        .route("/workspace.jpg", get(workspace_jpg))
         .route("/preview.b64", get(preview_b64))
         .with_state(compositor);
 
@@ -72,6 +76,48 @@ async fn preview_jpg(State(compositor): State<Compositor>, headers: HeaderMap) -
         .unwrap()
 }
 
+async fn workspace_jpg(State(compositor): State<Compositor>, headers: HeaderMap) -> Response<Body> {
+    let Some((seq, frame, stage_rect)) = compositor.latest_workspace_jpeg().await else {
+        return Response::builder()
+            .status(StatusCode::SERVICE_UNAVAILABLE)
+            .header(header::CONTENT_TYPE, "text/plain")
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .body(Body::from("preview no disponible"))
+            .unwrap();
+    };
+
+    let stage_rect = format!(
+        "{:.6},{:.6},{:.6},{:.6}",
+        stage_rect[0], stage_rect[1], stage_rect[2], stage_rect[3]
+    );
+    let etag = format!("\"workspace-{seq}\"");
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v == etag)
+    {
+        return Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::ETAG, etag)
+            .header("X-Stage-Rect", stage_rect)
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "ETag, X-Stage-Rect")
+            .body(Body::empty())
+            .unwrap();
+    }
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "image/jpeg")
+        .header(header::CACHE_CONTROL, "no-store, no-cache, must-revalidate")
+        .header(header::ETAG, etag)
+        .header("X-Stage-Rect", stage_rect)
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "ETag, X-Stage-Rect")
+        .body(Body::from(frame))
+        .unwrap()
+}
+
 async fn preview_b64(State(compositor): State<Compositor>) -> Response<Body> {
     let Some((_, frame)) = compositor.latest_jpeg() else {
         return Response::builder()
@@ -110,7 +156,10 @@ async fn preview_stream(State(compositor): State<Compositor>) -> Response<Body> 
 
     Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "multipart/x-mixed-replace; boundary=frame")
+        .header(
+            header::CONTENT_TYPE,
+            "multipart/x-mixed-replace; boundary=frame",
+        )
         .header(header::CACHE_CONTROL, "no-store, no-cache, must-revalidate")
         .body(Body::from_stream(stream))
         .unwrap()
