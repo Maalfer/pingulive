@@ -211,24 +211,16 @@ fn camera_input_args(device: &str) -> Vec<String> {
 
 #[cfg(target_os = "macos")]
 pub fn list_camera_devices_ffmpeg(ffmpeg_path: &str) -> Vec<CameraDevice> {
-    let output = match std::process::Command::new(ffmpeg_path)
-        .args([
-            "-hide_banner",
-            "-f",
-            "avfoundation",
-            "-list_devices",
-            "true",
-            "-i",
-            "",
-        ])
-        .output()
-    {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
-        _ => return Vec::new(),
+    let output = match crate::macos_avfoundation::list_devices(ffmpeg_path) {
+        Ok(output) => output,
+        Err(error) => {
+            tracing::warn!("No se pudieron enumerar cámaras macOS: {error:#}");
+            return Vec::new();
+        }
     };
-    parse_avfoundation_video_devices(&output)
+    crate::macos_avfoundation::parse_video_devices(&output)
         .into_iter()
-        .filter(|(idx, name)| !name.starts_with("Capture screen"))
+        .filter(|(_, name)| !name.starts_with("Capture screen"))
         .map(|(idx, name)| CameraDevice {
             id: idx.to_string(),
             name,
@@ -259,44 +251,6 @@ pub fn parse_dshow_video_devices(output: &str) -> Vec<String> {
             if let Some(end) = line[start + 1..].find('"') {
                 devices.push(line[start + 1..start + 1 + end].to_string());
             }
-        }
-    }
-    devices
-}
-
-/// Parses `ffmpeg -f avfoundation -list_devices` output, returning `(index, name)` video devices.
-#[cfg(any(target_os = "macos", test))]
-#[allow(dead_code)]
-pub fn parse_avfoundation_video_devices(output: &str) -> Vec<(u32, String)> {
-    let mut devices = Vec::new();
-    let mut in_video = false;
-    for line in output.lines() {
-        let line = line.trim();
-        if line.contains("video devices") {
-            in_video = true;
-            continue;
-        }
-        if line.contains("audio devices") {
-            in_video = false;
-            continue;
-        }
-        if !in_video {
-            continue;
-        }
-        // Format: [AVFoundation indev @ ...] [N] Device Name
-        let Some(bracket) = line.find('[').and_then(|_| line.rfind('[')) else {
-            continue;
-        };
-        let rest = &line[bracket + 1..];
-        let Some(close) = rest.find(']') else {
-            continue;
-        };
-        let Ok(idx) = rest[..close].trim().parse::<u32>() else {
-            continue;
-        };
-        let name = rest[close + 1..].trim().to_string();
-        if !name.is_empty() {
-            devices.push((idx, name));
         }
     }
     devices
@@ -413,11 +367,13 @@ pub struct Compositor {
     portal_active_sources: Arc<RwLock<HashSet<String>>>,
     notify: Arc<Notify>,
     ffmpeg_path: Arc<RwLock<String>>,
+    #[cfg(target_os = "linux")]
     display_env: String,
     portal_lock: Arc<Mutex<()>>,
 }
 
 impl Compositor {
+    #[allow(unused_variables)]
     pub fn new(config: &AppConfig, display_env: String) -> Self {
         let canvas_size = config.encoding.parsed_resolution();
         let scene = config.active_scene().cloned().unwrap_or_else(|| Scene {
@@ -452,6 +408,7 @@ impl Compositor {
             portal_active_sources: Arc::new(RwLock::new(HashSet::new())),
             notify: Arc::new(Notify::new()),
             ffmpeg_path: Arc::new(RwLock::new(config.encoding.ffmpeg_path.clone())),
+            #[cfg(target_os = "linux")]
             display_env,
             portal_lock: Arc::new(Mutex::new(())),
         }
@@ -627,9 +584,7 @@ impl Compositor {
 
     pub fn current_target_fps(&self) -> u32 {
         let last_transform = self.last_transform_ms.load(Ordering::Relaxed);
-        if last_transform != 0
-            && now_epoch_ms().saturating_sub(last_transform) <= 400
-        {
+        if last_transform != 0 && now_epoch_ms().saturating_sub(last_transform) <= 400 {
             // Boost frame rate during gizmo drags so transform updates land
             // on the very next frame instead of waiting a full frame budget.
             return 60;
@@ -775,6 +730,14 @@ impl Compositor {
     }
 
     async fn start_producer_for_source(&self, source: &Source, canvas_size: (u32, u32)) {
+        #[cfg(target_os = "macos")]
+        if source.kind == "screen_capture" {
+            if let Err(error) = self.start_portal_for_source(source, canvas_size).await {
+                tracing::warn!("No se pudo iniciar ScreenCaptureKit para la pantalla: {error:#}");
+            }
+            return;
+        }
+
         if source.kind == "screen_capture"
             && is_wayland_session()
             && source
@@ -828,6 +791,7 @@ impl Compositor {
         let slot_clone = Arc::clone(&slot);
 
         let backend = match source.kind.as_str() {
+            #[cfg(not(target_os = "macos"))]
             "screen_capture" => {
                 let target_id = source.settings.display.clone();
                 let display_env = self.display_env.clone();
@@ -853,6 +817,8 @@ impl Compositor {
                 });
                 ProducerBackend::Task { cancelled, handle }
             }
+            #[cfg(target_os = "macos")]
+            "screen_capture" => ProducerBackend::Static,
             "camera" => {
                 let device = source
                     .settings
@@ -992,7 +958,7 @@ impl Compositor {
     }
 
     /// Starts a screen/window capture session for a `window_capture` or `screen_capture` source.
-    /// Uses the XDG portal on Linux and FFmpeg (gdigrab/avfoundation) elsewhere.
+    /// Uses the XDG portal on Linux, ScreenCaptureKit on macOS, and FFmpeg on Windows.
     pub async fn start_portal_for_source(
         &self,
         source: &Source,
@@ -1506,6 +1472,7 @@ fn blend_frames(
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[allow(clippy::too_many_arguments, unused_variables)]
 async fn run_screen_capture_producer(
     slot: FrameSlot,
@@ -1536,9 +1503,6 @@ async fn run_screen_capture_producer(
 
     #[cfg(target_os = "windows")]
     run_screen_capture_windows(slot, ffmpeg_path, cancelled).await;
-
-    #[cfg(target_os = "macos")]
-    run_screen_capture_macos(slot, target_id, ffmpeg_path, cancelled).await;
 }
 
 #[cfg(target_os = "windows")]
@@ -1571,47 +1535,6 @@ async fn run_screen_capture_windows(
         "gdigrab",
     )
     .await;
-}
-
-#[cfg(target_os = "macos")]
-async fn run_screen_capture_macos(
-    slot: FrameSlot,
-    target_id: Option<String>,
-    ffmpeg_path: String,
-    cancelled: Arc<AtomicBool>,
-) {
-    let index = target_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
-        .unwrap_or("0")
-        .to_string();
-    let base_args = vec![
-        "-f".into(),
-        "avfoundation".into(),
-        "-capture_cursor".into(),
-        "1".into(),
-        "-framerate".into(),
-        "30".into(),
-        "-i".into(),
-        format!("{index}:none"),
-    ];
-    let ffmpeg_for_probe = ffmpeg_path.clone();
-    let probe_args = base_args.clone();
-    let probed = tokio::task::spawn_blocking(move || {
-        window_capture::ffmpeg::probe_video_dims(&ffmpeg_for_probe, &probe_args)
-    })
-    .await
-    .ok()
-    .and_then(|r| r.ok());
-    let Some((pw, ph)) = probed else {
-        tracing::warn!("No se pudo sondear la pantalla de macOS (avfoundation)");
-        return;
-    };
-    let (ow, oh) = window_capture::ffmpeg::capped_even_dims(pw, ph, 1920, 1080);
-    let mut args = base_args;
-    args.extend(["-vf".into(), format!("scale={ow}:{oh}")]);
-    run_ffmpeg_raw_producer(slot, ffmpeg_path, args, ow, oh, cancelled, "avfoundation").await;
 }
 
 #[cfg(target_os = "linux")]
@@ -2149,40 +2072,28 @@ fn windows_capture_targets() -> Vec<CaptureTarget> {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_capture_targets(ffmpeg_path: &str) -> Vec<CaptureTarget> {
-    let output = match std::process::Command::new(ffmpeg_path)
-        .args(["-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""])
-        .output()
-    {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
-        _ => return Vec::new(),
-    };
-    let mut targets: Vec<CaptureTarget> = parse_avfoundation_video_devices(&output)
+fn macos_capture_targets(_ffmpeg_path: &str) -> Vec<CaptureTarget> {
+    let targets: Vec<CaptureTarget> = window_capture::list_macos_displays()
         .into_iter()
-        .filter(|(_, name)| name.starts_with("Capture screen"))
-        .map(|(idx, name)| CaptureTarget {
-            id: idx.to_string(),
-            name,
+        .enumerate()
+        .map(|(index, display)| CaptureTarget {
+            id: display.id.to_string(),
+            name: format!(
+                "Pantalla {} ({}x{})",
+                index + 1,
+                display.width,
+                display.height
+            ),
             display: String::new(),
-            geometry: String::new(),
+            geometry: format!("{}x{}", display.width, display.height),
             x: 0,
             y: 0,
-            width: 0,
-            height: 0,
+            width: display.width,
+            height: display.height,
         })
         .collect();
     if targets.is_empty() {
-        // avfoundation siempre expone al menos la pantalla 0.
-        targets.push(CaptureTarget {
-            id: "0".to_string(),
-            name: "Pantalla completa".to_string(),
-            display: String::new(),
-            geometry: String::new(),
-            x: 0,
-            y: 0,
-            width: 0,
-            height: 0,
-        });
+        tracing::warn!("FFmpeg no enumeró pantallas capturables en macOS");
     }
     targets
 }

@@ -9,45 +9,14 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 fn avfoundation_audio_devices(ffmpeg_path: &str) -> Vec<(u32, String)> {
-    let output = match std::process::Command::new(ffmpeg_path)
-        .args(["-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""])
-        .output()
-    {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
-        _ => return Vec::new(),
+    let output = match crate::macos_avfoundation::list_devices(ffmpeg_path) {
+        Ok(output) => output,
+        Err(error) => {
+            tracing::warn!("No se pudieron enumerar dispositivos de audio macOS: {error:#}");
+            return Vec::new();
+        }
     };
-    let mut devices = Vec::new();
-    let mut in_audio = false;
-    for line in output.lines() {
-        let line = line.trim();
-        if line.contains("audio devices") {
-            in_audio = true;
-            continue;
-        }
-        if line.contains("video devices") {
-            in_audio = false;
-            continue;
-        }
-        if !in_audio {
-            continue;
-        }
-        // Format: [AVFoundation indev @ ...] [N] Device Name
-        let Some(bracket) = line.rfind('[') else {
-            continue;
-        };
-        let rest = &line[bracket + 1..];
-        let Some(close) = rest.find(']') else {
-            continue;
-        };
-        let Ok(idx) = rest[..close].trim().parse::<u32>() else {
-            continue;
-        };
-        let name = rest[close + 1..].trim().to_string();
-        if !name.is_empty() {
-            devices.push((idx, name));
-        }
-    }
-    devices
+    crate::macos_avfoundation::parse_audio_devices(&output)
 }
 
 /// Lists AVFoundation audio devices. Any device can serve as mic or desktop
@@ -125,8 +94,6 @@ pub fn input_args(device: &str, ffmpeg_path: &str) -> Vec<String> {
         trimmed.to_string()
     };
     vec![
-        "-thread_queue_size".into(),
-        "1024".into(),
         "-f".into(),
         "avfoundation".into(),
         "-i".into(),
@@ -148,19 +115,11 @@ pub async fn run_meter(
         let mut cmd = Command::new(&ffmpeg_path);
         cmd.args(["-hide_banner", "-loglevel", "error"]);
         cmd.args(input_args(&device, &ffmpeg_path));
-        cmd.args([
-            "-f",
-            "s16le",
-            "-ar",
-            "24000",
-            "-ac",
-            "2",
-            "pipe:1",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
+        cmd.args(["-f", "s16le", "-ar", "24000", "-ac", "2", "pipe:1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
 
         let Ok(mut child) = cmd.spawn() else {
             tokio::time::sleep(Duration::from_secs(2)).await;

@@ -4,6 +4,8 @@ mod browser_source;
 mod compositor;
 mod config;
 mod ffmpeg_proc;
+#[cfg(any(target_os = "macos", test))]
+mod macos_avfoundation;
 mod preview;
 mod recording;
 mod stream;
@@ -1205,6 +1207,9 @@ pub fn run() {
         .with_target(false)
         .init();
 
+    #[cfg(target_os = "macos")]
+    configure_macos_path();
+
     let config_path = AppConfig::default_path();
     let cfg = load_or_default(&config_path);
     let display_name = std::env::var("DISPLAY").unwrap_or_else(|_| ":0.0".to_string());
@@ -1303,6 +1308,28 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error al iniciar Pingulive Studio");
+}
+
+#[cfg(target_os = "macos")]
+fn configure_macos_path() {
+    let mut paths: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+    let mut changed = false;
+    for candidate in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"] {
+        let path = PathBuf::from(candidate);
+        if path.is_dir() && !paths.contains(&path) {
+            paths.push(path);
+            changed = true;
+        }
+    }
+    if !changed {
+        return;
+    }
+    match std::env::join_paths(paths) {
+        Ok(path) => std::env::set_var("PATH", path),
+        Err(error) => tracing::warn!("No se pudo ampliar PATH para Homebrew/macOS: {error}"),
+    }
 }
 
 #[cfg(test)]

@@ -210,9 +210,14 @@ mod tests {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         let size_index = args.iter().position(|arg| arg == "-s").unwrap();
+        let input_index = args.iter().position(|arg| arg == "-i").unwrap();
 
         assert!(needs_stdin);
         assert_eq!(args[size_index + 1], "1920x1080");
+        assert_eq!(args[input_index + 1], "pipe:0");
+        assert!(!args[..input_index]
+            .iter()
+            .any(|arg| arg == "-thread_queue_size"));
     }
 
     #[tokio::test]

@@ -28,9 +28,9 @@ preset = "veryfast"
 ffmpeg_path = "ffmpeg"
 # FPS de la vista previa / captura COSMIC (1-60)
 capture_fps = 60
-# Codificador para directos: "cpu" (x264) o "gpu" (VAAPI/NVENC)
+# Codificador para directos: "cpu" (x264) o "gpu" (VideoToolbox/VAAPI/NVENC)
 stream_encoder = "cpu"
-# Codificador para grabaciones locales: "cpu" (x264) o "gpu" (VAAPI/NVENC)
+# Codificador para grabaciones locales: "cpu" (x264) o "gpu" (VideoToolbox/VAAPI/NVENC)
 recording_encoder = "cpu"
 # Formato de grabación: "mp4" o "mkv"
 recording_format = "mp4"

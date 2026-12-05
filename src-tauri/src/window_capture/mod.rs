@@ -1,13 +1,36 @@
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(target_os = "windows")]
+pub(crate) mod ffmpeg;
+#[cfg(target_os = "macos")]
 pub(crate) mod ffmpeg;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod sck;
 
-use anyhow::Result;
+#[cfg(target_os = "macos")]
+pub(crate) struct MacosDisplay {
+    pub id: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn list_macos_displays() -> Vec<MacosDisplay> {
+    sck::list_displays()
+        .into_iter()
+        .map(|display| MacosDisplay {
+            id: display.id,
+            width: display.width,
+            height: display.height,
+        })
+        .collect()
+}
+
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-use anyhow::{anyhow, Context};
+use anyhow::anyhow;
+#[cfg(target_os = "windows")]
+use anyhow::Context;
+use anyhow::Result;
 use std::sync::atomic::AtomicU32;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,7 +62,7 @@ pub struct CaptureRequest {
     pub restore_token: Option<String>,
     /// Window title for `kind == Window` on Windows (gdigrab `title=`).
     pub window_title: Option<String>,
-    /// Monitor/screen selector: avfoundation index on macOS.
+    /// Monitor/screen selector: ScreenCaptureKit display ID on macOS.
     pub device: Option<String>,
     pub ffmpeg_path: Option<String>,
 }
@@ -125,14 +148,15 @@ pub async fn start_capture(
 
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
-        // En macOS las ventanas individuales van por ScreenCaptureKit;
-        // ffmpeg/avfoundation solo cubre la captura de pantalla completa.
+        // ScreenCaptureKit captures windows and displays on macOS.
         #[cfg(target_os = "macos")]
         {
             if kind == CaptureKind::Window {
                 return start_sck_capture(req, fps_limit, on_frame, on_ended);
             }
+            return start_sck_display_capture(req, fps_limit, on_frame, on_ended);
         }
+        #[cfg(target_os = "windows")]
         start_ffmpeg_capture(req, kind, fps_limit, on_frame, on_ended)
     }
 }
@@ -169,7 +193,50 @@ fn start_sck_capture(
     })
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(target_os = "macos")]
+fn start_sck_display_capture(
+    req: CaptureRequest,
+    fps_limit: Arc<AtomicU32>,
+    on_frame: FrameCallback,
+    on_ended: EndedCallback,
+) -> Result<CaptureHandle> {
+    let displays = sck::list_displays();
+    if displays.is_empty() {
+        return Err(anyhow!(
+            "ScreenCaptureKit no encontró pantallas capturables; comprueba el permiso de grabación de pantalla"
+        ));
+    }
+
+    let requested = req
+        .device
+        .as_deref()
+        .or(req.window_title.as_deref())
+        .and_then(|id| id.trim().parse::<u32>().ok());
+    let display_id = requested
+        .filter(|id| displays.iter().any(|display| display.id == *id))
+        .or_else(|| {
+            if requested.is_some() {
+                tracing::warn!(
+                    "La pantalla guardada no existe en ScreenCaptureKit; se usará la pantalla principal"
+                );
+            }
+            displays.first().map(|display| display.id)
+        })
+        .ok_or_else(|| anyhow!("ScreenCaptureKit no encontró una pantalla capturable"))?;
+
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let fps = fps_limit.load(Ordering::Relaxed).clamp(1, 60);
+    let worker = sck::start_display(display_id, fps, on_frame, on_ended, Arc::clone(&cancelled));
+    Ok(CaptureHandle {
+        restore_token: None,
+        backend: Backend::Worker {
+            cancelled,
+            _worker: worker,
+        },
+    })
+}
+
+#[cfg(target_os = "windows")]
 fn start_ffmpeg_capture(
     req: CaptureRequest,
     kind: CaptureKind,
@@ -257,45 +324,6 @@ fn build_capture_args(
             args.extend(["-vf".into(), format!("scale={ow}:{oh}")]);
             Ok((args, ow, oh))
         }
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn build_capture_args(
-    ffmpeg_path: &str,
-    req: &CaptureRequest,
-    kind: CaptureKind,
-    fps: u32,
-) -> Result<(Vec<String>, u32, u32)> {
-    match kind {
-        CaptureKind::Monitor => {
-            let index = req
-                .device
-                .as_deref()
-                .map(str::trim)
-                .filter(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
-                .unwrap_or("0")
-                .to_string();
-            let base_args = vec![
-                "-f".into(),
-                "avfoundation".into(),
-                "-capture_cursor".into(),
-                "1".into(),
-                "-framerate".into(),
-                fps.to_string(),
-                "-i".into(),
-                format!("{index}:none"),
-            ];
-            let (pw, ph) = ffmpeg::probe_video_dims(ffmpeg_path, &base_args)
-                .context("No se pudo capturar la pantalla de macOS")?;
-            let (ow, oh) = ffmpeg::capped_even_dims(pw, ph, 1920, 1080);
-            let mut args = base_args;
-            args.extend(["-vf".into(), format!("scale={ow}:{oh}")]);
-            Ok((args, ow, oh))
-        }
-        CaptureKind::Window => Err(anyhow!(
-            "La captura de ventanas individuales en macOS usa ScreenCaptureKit, no FFmpeg"
-        )),
     }
 }
 

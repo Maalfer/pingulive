@@ -1,0 +1,151 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS DMG (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: aarch64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.3"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install FFmpeg
+        run: brew install ffmpeg
+
+      - name: Set up stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Resolve version
+        id: version
+        run: |
+          VERSION=$(grep '^version' src-tauri/Cargo.toml | head -n1 | sed 's/.*"\(.*\)".*/\1/')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Build DMG
+        working-directory: src-tauri
+        run: cargo tauri build --bundles dmg
+
+      - name: Normalize DMG name
+        run: |
+          mkdir -p dist
+          DMG=$(find src-tauri/target/release/bundle/dmg -name '*.dmg' | head -n 1)
+          test -n "$DMG"
+          cp "$DMG" "dist/Pingulive-Studio_${{ steps.version.outputs.version }}_${{ matrix.arch }}.dmg"
+          ls -lh dist/
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pingulive-dmg-${{ matrix.arch }}
+          path: dist/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: build-macos
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        run: |
+          VERSION=$(grep '^version' src-tauri/Cargo.toml | head -n1 | sed 's/.*"\(.*\)".*/\1/')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Download DMG artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pingulive-dmg-*
+          path: dist
+          merge-multiple: true
+
+      - name: Compute checksums
+        id: checksums
+        run: |
+          cd dist
+          sha256sum *.dmg | tee SHA256SUMS.txt
+          ARM64_SHA=$(sha256sum Pingulive-Studio_${{ steps.version.outputs.version }}_aarch64.dmg | awk '{print $1}')
+          X64_SHA=$(sha256sum Pingulive-Studio_${{ steps.version.outputs.version }}_x64.dmg | awk '{print $1}')
+          echo "arm64=$ARM64_SHA" >> "$GITHUB_OUTPUT"
+          echo "x64=$X64_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --repo "${{ github.repository }}" --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --repo "${{ github.repository }}" \
+              --title "Pingulive Studio $TAG" \
+              --generate-notes
+          fi
+
+      - name: Update Homebrew cask checksums
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARM64_SHA: ${{ steps.checksums.outputs.arm64 }}
+          X64_SHA: ${{ steps.checksums.outputs.x64 }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          path = 'Casks/pingulive-studio.rb'
+          text = open(path).read()
+          version = os.environ['VERSION']
+          arm = os.environ['ARM64_SHA']
+          x64 = os.environ['X64_SHA']
+          text = re.sub(r'version ".*?"', f'version "{version}"', text, count=1)
+          sha_block = f'sha256 arm:   "{arm}",\n         intel: "{x64}"'
+          if re.search(r'sha256 arm:\s+"[^"]+",\s+intel: "[^"]+"', text):
+              text = re.sub(r'sha256 arm:\s+"[^"]+",\s+intel: "[^"]+"', sha_block, text, count=1)
+          elif re.search(r'sha256 :no_check', text):
+              text = re.sub(r'sha256 :no_check', sha_block, text, count=1)
+          else:
+              raise SystemExit('Could not find sha256 block in cask')
+          open(path, 'w').write(text)
+          print(text)
+          PY
+
+      - name: Commit updated cask
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/pingulive-studio.rb
+          git commit -m "Update Homebrew cask for v${{ steps.version.outputs.version }}" || echo "No cask changes"
+          git push origin HEAD:main || echo "Could not push cask update (non-tag push or protected branch)"

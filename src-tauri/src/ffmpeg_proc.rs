@@ -238,18 +238,7 @@ pub async fn configure_pipeline(
             let size = format!("{w}x{h}");
             let rate = fps.to_string();
             cmd.args([
-                "-f",
-                "rawvideo",
-                "-pix_fmt",
-                "rgba",
-                "-s",
-                &size,
-                "-r",
-                &rate,
-                "-thread_queue_size",
-                "64",
-                "-i",
-                "pipe:0",
+                "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-r", &rate, "-i", "pipe:0",
             ]);
             audio::configure_scene_audio_inputs(cmd, &config.audio, 1, &config.encoding.ffmpeg_path)
         }

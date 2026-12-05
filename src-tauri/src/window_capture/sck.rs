@@ -1,9 +1,4 @@
-//! Captura de ventanas individuales en macOS mediante ScreenCaptureKit.
-//!
-//! ScreenCaptureKit entrega frames BGRA en `CVPixelBuffer` sin proceso
-//! externo ni roundtrip por ffmpeg, a diferencia de avfoundation (que solo
-//! captura pantallas completas). El audio del sistema sigue requiriendo
-//! BlackHole, igual que antes.
+//! Captura de ventanas y pantallas en macOS mediante ScreenCaptureKit.
 
 use super::ffmpeg::capped_even_dims;
 use super::{EndedCallback, FrameCallback, RawVideoFrame};
@@ -18,6 +13,28 @@ pub struct MacosWindow {
     pub id: u32,
     pub title: String,
     pub owner: String,
+}
+
+pub struct MacosDisplay {
+    pub id: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub fn list_displays() -> Vec<MacosDisplay> {
+    init_cg();
+    let Ok(content) = SCShareableContent::get() else {
+        return Vec::new();
+    };
+    content
+        .displays()
+        .into_iter()
+        .map(|display| MacosDisplay {
+            id: display.display_id(),
+            width: display.width(),
+            height: display.height(),
+        })
+        .collect()
 }
 
 /// Ventanas capturables: visibles, con título y sin pertenecer a esta app
@@ -64,8 +81,42 @@ pub fn start(
 ) -> JoinHandle<()> {
     std::thread::Builder::new()
         .name("pingulive-sck".into())
-        .spawn(move || run_capture(window_id, fps, on_frame, on_ended, cancelled))
+        .spawn(move || {
+            run_capture(
+                CaptureTarget::Window(window_id),
+                fps,
+                on_frame,
+                on_ended,
+                cancelled,
+            )
+        })
         .expect("no se pudo crear el hilo de ScreenCaptureKit")
+}
+
+pub fn start_display(
+    display_id: u32,
+    fps: u32,
+    on_frame: FrameCallback,
+    on_ended: EndedCallback,
+    cancelled: Arc<AtomicBool>,
+) -> JoinHandle<()> {
+    std::thread::Builder::new()
+        .name("pingulive-sck-display".into())
+        .spawn(move || {
+            run_capture(
+                CaptureTarget::Display(display_id),
+                fps,
+                on_frame,
+                on_ended,
+                cancelled,
+            )
+        })
+        .expect("no se pudo crear el hilo de ScreenCaptureKit")
+}
+
+enum CaptureTarget {
+    Window(u32),
+    Display(u32),
 }
 
 fn init_cg() {
@@ -78,7 +129,7 @@ fn init_cg() {
 }
 
 fn run_capture(
-    window_id: u32,
+    target: CaptureTarget,
     fps: u32,
     on_frame: FrameCallback,
     on_ended: EndedCallback,
@@ -102,31 +153,62 @@ fn run_capture(
         }
     };
 
-    let Some(window) = content
-        .windows()
-        .into_iter()
-        .find(|w| w.window_id() == window_id)
-    else {
-        tracing::warn!("ScreenCaptureKit: la ventana {window_id} ya no existe");
-        end_capture(&mut on_ended);
-        return;
-    };
-
-    // frame() viene en puntos; en pantallas Retina los píxeles son ×2.
-    let size = window.frame().size;
-    let (width, height) = capped_even_dims(
-        (size.width * 2.0).round().max(2.0) as u32,
-        (size.height * 2.0).round().max(2.0) as u32,
-        1920,
-        1080,
-    );
-
-    let filter = match SCContentFilter::create().with_window(&window).build() {
-        Ok(f) => f,
-        Err(e) => {
-            tracing::warn!("ScreenCaptureKit: no se pudo crear el filtro de ventana: {e}");
-            end_capture(&mut on_ended);
-            return;
+    let (filter, width, height, target_name) = match target {
+        CaptureTarget::Window(window_id) => {
+            let Some(window) = content
+                .windows()
+                .into_iter()
+                .find(|w| w.window_id() == window_id)
+            else {
+                tracing::warn!("ScreenCaptureKit: la ventana {window_id} ya no existe");
+                end_capture(&mut on_ended);
+                return;
+            };
+            let size = window.frame().size;
+            let (width, height) = capped_even_dims(
+                (size.width * 2.0).round().max(2.0) as u32,
+                (size.height * 2.0).round().max(2.0) as u32,
+                1920,
+                1080,
+            );
+            let filter = match SCContentFilter::create().with_window(&window).build() {
+                Ok(filter) => filter,
+                Err(error) => {
+                    tracing::warn!(
+                        "ScreenCaptureKit: no se pudo crear el filtro de ventana: {error}"
+                    );
+                    end_capture(&mut on_ended);
+                    return;
+                }
+            };
+            (filter, width, height, format!("ventana {window_id}"))
+        }
+        CaptureTarget::Display(display_id) => {
+            let Some(display) = content
+                .displays()
+                .into_iter()
+                .find(|display| display.display_id() == display_id)
+            else {
+                tracing::warn!("ScreenCaptureKit: la pantalla {display_id} ya no existe");
+                end_capture(&mut on_ended);
+                return;
+            };
+            let (width, height) = capped_even_dims(display.width(), display.height(), 1920, 1080);
+            let filter = match SCContentFilter::create()
+                .with_display(&display)
+                .with_excluding_windows(&[])
+                .build()
+            {
+                Ok(filter) => filter,
+                Err(error) => {
+                    tracing::warn!(
+                        "ScreenCaptureKit: no se pudo crear el filtro de pantalla: {error}"
+                    );
+                    end_capture(&mut on_ended);
+                    return;
+                }
+            };
+            (filter, width, height, format!("pantalla {display_id}"))
         }
     };
 
@@ -226,7 +308,7 @@ fn run_capture(
         } else if started.elapsed() > Duration::from_secs(4)
             && last_change.elapsed() > Duration::from_secs(4)
         {
-            tracing::warn!("ScreenCaptureKit: la ventana {window_id} dejó de producir frames");
+            tracing::warn!("ScreenCaptureKit: {target_name} dejó de producir frames");
             end_capture(&mut on_ended);
             break;
         }
