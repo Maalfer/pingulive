@@ -1,0 +1,8 @@
+Origin: Pingulive
+Label: Pingulive
+Suite: stable
+Codename: stable
+Architectures: amd64
+Components: main
+SignWith: D60578DE98EC31AD
+Description: Pingulive Studio APT repository

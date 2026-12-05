@@ -1,0 +1,6 @@
+Archive: stable
+Component: main
+Origin: Pingulive
+Label: Pingulive
+Architecture: amd64
+Description: Pingulive Studio APT repository
