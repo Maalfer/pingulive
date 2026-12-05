@@ -33,11 +33,11 @@ brew upgrade --cask pingulive-studio
 
 Los DMG llevan firma ad hoc, pero no están notarizados por Apple; macOS puede pedir que confirmes la apertura en **Ajustes del Sistema > Privacidad y seguridad**. macOS solicitará permisos de grabación de pantalla, micrófono y cámara cuando se usen esas fuentes; si se deniegan, actívalos ahí y vuelve a abrir la app. La captura de audio del sistema requiere un dispositivo virtual como BlackHole.
 
-> Nota: la fórmula de Homebrew instala desde los assets del último release de GitHub. Para publicar un release nuevo, crea un tag `vX.Y.Z` (el workflow `Release` compila los DMG y actualiza el cask con los checksums).
+> Nota: la fórmula de Homebrew instala desde los assets del último release de GitHub. Para publicar un release nuevo, crea un tag `vX.Y.Z` (el workflow `Release macOS (Homebrew DMG)` compila los DMG y actualiza el cask con los checksums).
 
 ### Windows
 
-Descarga el instalador desde los artifacts del workflow **Windows CI** en la pestaña **Actions**.
+Descarga el instalador desde los artifacts del workflow **Build Windows (.exe installer)** en la pestaña **Actions**.
 
 ### `.deb` manual
 

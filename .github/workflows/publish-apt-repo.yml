@@ -1,8 +1,8 @@
-name: APT repository
+name: Publish APT repo (GitHub Pages)
 
 on:
   workflow_run:
-    workflows: ["Linux CI"]
+    workflows: ["Build Linux (.deb)"]
     types: [completed]
     branches: [main]
   workflow_dispatch:
@@ -31,7 +31,7 @@ jobs:
             echo "id=${{ github.event.workflow_run.id }}" >> "$GITHUB_OUTPUT"
           else
             id=$(gh run list --repo "${{ github.repository }}" \
-              --workflow linux.yml --branch main --status success --limit 1 \
+              --workflow build-linux-deb.yml --branch main --status success --limit 1 \
               --json databaseId --jq '.[0].databaseId')
             echo "id=$id" >> "$GITHUB_OUTPUT"
           fi
