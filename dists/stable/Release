@@ -2,19 +2,19 @@ Origin: Pingulive
 Label: Pingulive
 Suite: stable
 Codename: stable
-Date: Sat, 05 Dec 2026 16:32:17 UTC
+Date: Sun, 06 Dec 2026 09:59:29 UTC
 Architectures: amd64
 Components: main
 Description: Pingulive Studio APT repository
 MD5Sum:
- 6f5c8a055710e6a0ae86e2721cb2ab23 530 main/binary-amd64/Packages
- 9d9c6cb1c80a2267dd4ad5b3ddf29fbc 388 main/binary-amd64/Packages.gz
+ e1dc238db07ae477a9e7f3a07a23b64c 530 main/binary-amd64/Packages
+ f0bb2972e1f305d9aa69d5a3d2d9da6b 388 main/binary-amd64/Packages.gz
  1c35cf2e0005c052ab87cd3a73316a6c 132 main/binary-amd64/Release
 SHA1:
- 3280e8acb3a4462c7c3e3b935c221ccd5b37c9ca 530 main/binary-amd64/Packages
- f690c6a67fb22e674bf66210511656d46c084d27 388 main/binary-amd64/Packages.gz
+ d765f4bc6b927ccb9cc09c228547c62a16402f62 530 main/binary-amd64/Packages
+ 37da0ad52f481ad79194b33cca6cbefa42ab9685 388 main/binary-amd64/Packages.gz
  c52a461b3470bf8a3e1226d48f42748041f3ccdf 132 main/binary-amd64/Release
 SHA256:
- 6ce1e8806379928b6added68613c5c29c46d2fb92d4b22f3e84e501df7c2611d 530 main/binary-amd64/Packages
- 36d3354a429728c16d8b27f65c48651c3657805c4efffb30c90db3b3ae576a7b 388 main/binary-amd64/Packages.gz
+ 8d164cc86fec5259e1cf82bd42b0b975175a354e3e029d0d0b65af63f8ad5b24 530 main/binary-amd64/Packages
+ 909a0208867850ac49f8745cfde5319a507eef06ac2470869cf605091ed3f8cf 388 main/binary-amd64/Packages.gz
  a3f05fcd8e9fa52dffee5d821cdda5d120460b7fd97a5545dd00eddbc19a7621 132 main/binary-amd64/Release
