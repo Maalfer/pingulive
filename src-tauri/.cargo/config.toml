@@ -1,0 +1,12 @@
+# Cross-platform build defaults.
+# Keep macOS deployment target aligned with tauri.conf.json (minimumSystemVersion).
+[env]
+MACOSX_DEPLOYMENT_TARGET = "12.3"
+
+# Ensure the Swift compatibility libraries shipped with Xcode/CLT are found when
+# linking crates that embed Swift (e.g. screencapturekit) on macOS.
+[target.aarch64-apple-darwin]
+rustflags = ["-L", "/Library/Developer/CommandLineTools/usr/lib/swift/macosx", "-L", "/usr/lib/swift"]
+
+[target.x86_64-apple-darwin]
+rustflags = ["-L", "/Library/Developer/CommandLineTools/usr/lib/swift/macosx", "-L", "/usr/lib/swift"]

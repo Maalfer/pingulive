@@ -142,7 +142,7 @@ const CAMERA_SCALE_VF: &str =
     "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2";
 
 #[cfg(target_os = "linux")]
-fn camera_input_args(device: &str) -> Vec<String> {
+fn camera_input_args(_ffmpeg_path: &str, device: &str) -> Vec<String> {
     let dev = if device.trim().is_empty() {
         default_camera_device()
     } else {
@@ -161,10 +161,10 @@ fn camera_input_args(device: &str) -> Vec<String> {
 }
 
 #[cfg(target_os = "windows")]
-fn camera_input_args(device: &str) -> Vec<String> {
+fn camera_input_args(ffmpeg_path: &str, device: &str) -> Vec<String> {
     let resolved;
     let device = if device.trim().is_empty() {
-        resolved = list_camera_devices_ffmpeg("ffmpeg")
+        resolved = list_camera_devices_ffmpeg(ffmpeg_path)
             .into_iter()
             .next()
             .map(|d| d.id)
@@ -191,22 +191,39 @@ fn camera_input_args(device: &str) -> Vec<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn camera_input_args(device: &str) -> Vec<String> {
-    let idx = if device.trim().is_empty() {
-        default_camera_device()
+fn camera_input_args(ffmpeg_path: &str, device: &str) -> Vec<String> {
+    let idx = if device.trim().is_empty() || device == "default" {
+        // Pick first non-screen video device (actual camera).
+        crate::macos_avfoundation::list_devices(ffmpeg_path)
+            .ok()
+            .and_then(|out| {
+                crate::macos_avfoundation::parse_video_devices(&out)
+                    .into_iter()
+                    .find(|(_, name)| !name.starts_with("Capture screen"))
+                    .map(|(idx, _)| idx.to_string())
+            })
+            .unwrap_or_else(default_camera_device)
     } else {
         device.to_string()
     };
-    vec![
+    // macOS AVFoundation cameras/screens reject default yuv420p; nv12 is widely supported.
+    let pixel_format = crate::window_capture::preferred_avfoundation_pixel_format(ffmpeg_path, &idx)
+        .unwrap_or_else(|| "nv12".to_string());
+    let mut args = vec![
         "-f".into(),
         "avfoundation".into(),
+        "-pixel_format".into(),
+        pixel_format,
         "-framerate".into(),
         "30".into(),
+    ];
+    args.extend([
         "-i".into(),
         format!("{idx}:none"),
         "-vf".into(),
         CAMERA_SCALE_VF.into(),
-    ]
+    ]);
+    args
 }
 
 #[cfg(target_os = "macos")]
@@ -783,8 +800,8 @@ impl Compositor {
         let ffmpeg_path = self
             .ffmpeg_path
             .read()
-            .map(|s| s.clone())
-            .unwrap_or_else(|_| "ffmpeg".to_string());
+            .map(|s| crate::paths::resolve_ffmpeg(&s))
+            .unwrap_or_else(|_| crate::paths::resolve_ffmpeg("ffmpeg"));
         let cancelled = Arc::new(AtomicBool::new(false));
         let cancel_clone = Arc::clone(&cancelled);
         let slot_clone = Arc::clone(&slot);
@@ -825,8 +842,9 @@ impl Compositor {
                     .clone()
                     .filter(|d| !d.trim().is_empty())
                     .unwrap_or_else(|| default_camera_device());
-                let input_args = camera_input_args(&device);
+                let ffmpeg_for_camera = ffmpeg_path.clone();
                 let handle = tokio::spawn(async move {
+                    let input_args = camera_input_args(&ffmpeg_for_camera, &device);
                     run_ffmpeg_raw_producer(
                         slot_clone,
                         ffmpeg_path,
@@ -972,8 +990,8 @@ impl Compositor {
         let ffmpeg_path = self
             .ffmpeg_path
             .read()
-            .map(|s| s.clone())
-            .unwrap_or_else(|_| "ffmpeg".to_string());
+            .map(|s| crate::paths::resolve_ffmpeg(&s))
+            .unwrap_or_else(|_| crate::paths::resolve_ffmpeg("ffmpeg"));
         let request = CaptureRequest {
             kind,
             output_size: canvas_size,
@@ -2072,8 +2090,9 @@ fn windows_capture_targets() -> Vec<CaptureTarget> {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_capture_targets(_ffmpeg_path: &str) -> Vec<CaptureTarget> {
-    let targets: Vec<CaptureTarget> = window_capture::list_macos_displays()
+fn macos_capture_targets(ffmpeg_path: &str) -> Vec<CaptureTarget> {
+    // Prefer ScreenCaptureKit (gives stable display IDs + sizes).
+    let mut targets: Vec<CaptureTarget> = window_capture::list_macos_displays()
         .into_iter()
         .enumerate()
         .map(|(index, display)| CaptureTarget {
@@ -2092,8 +2111,37 @@ fn macos_capture_targets(_ffmpeg_path: &str) -> Vec<CaptureTarget> {
             height: display.height,
         })
         .collect();
+
+    // Fallback: enumerate AVFoundation "Capture screen N" devices via ffmpeg.
+    // This still requires Screen Recording permission on macOS, but works in
+    // environments where ScreenCaptureKit display enumeration is unavailable.
     if targets.is_empty() {
-        tracing::warn!("FFmpeg no enumeró pantallas capturables en macOS");
+        let ffmpeg_path = crate::paths::resolve_ffmpeg(ffmpeg_path);
+        if let Ok(output) = crate::macos_avfoundation::list_devices(&ffmpeg_path) {
+            let mut screen_n: u32 = 0;
+            for (idx, name) in crate::macos_avfoundation::parse_video_devices(&output) {
+                if !name.starts_with("Capture screen") {
+                    continue;
+                }
+                screen_n += 1;
+                targets.push(CaptureTarget {
+                    id: idx.to_string(),
+                    name: format!("Pantalla {screen_n} ({name})"),
+                    display: String::new(),
+                    geometry: "pantalla".to_string(),
+                    x: 0,
+                    y: 0,
+                    width: 0,
+                    height: 0,
+                });
+            }
+        }
+    }
+
+    if targets.is_empty() {
+        tracing::warn!(
+            "No se detectaron pantallas capturables en macOS. Concede permiso de Grabación de Pantalla a la app/Terminal en Ajustes del Sistema > Privacidad y seguridad > Grabación de pantalla y vuelve a abrirla."
+        );
     }
     targets
 }

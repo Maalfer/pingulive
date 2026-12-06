@@ -1,27 +1,27 @@
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use super::{EndedCallback, FrameCallback, RawVideoFrame};
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use anyhow::{anyhow, Context, Result};
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use image::GenericImageView;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::process::Stdio;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::sync::Arc;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::thread::JoinHandle;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::time::{Duration, Instant};
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use tokio::io::AsyncReadExt;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use tokio::process::Command;
 
 /// Runs `ffmpeg` producing raw RGBA frames on stdout and forwards them to `on_frame`.
 /// Calls `on_ended` once if ffmpeg exits unexpectedly. `cancelled` stops the loop.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn spawn(
     ffmpeg_path: String,
     input_args: Vec<String>,
@@ -59,7 +59,7 @@ pub fn spawn(
         .expect("no se pudo crear el hilo de captura ffmpeg")
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn run(
     ffmpeg_path: String,
     input_args: Vec<String>,
@@ -150,7 +150,7 @@ fn run(
 
 /// Probes the output frame size of an ffmpeg capture command by grabbing a
 /// single PNG frame through `image2pipe`.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn probe_video_dims(ffmpeg_path: &str, input_args: &[String]) -> Result<(u32, u32)> {
     let output = tokio::task::block_in_place(|| {
         std::process::Command::new(ffmpeg_path)

@@ -471,6 +471,7 @@ fn default_preset() -> String {
     "veryfast".to_string()
 }
 fn default_ffmpeg() -> String {
+    // Keep the config portable; actual binary resolution is done at runtime.
     "ffmpeg".to_string()
 }
 fn default_capture_fps() -> u32 {

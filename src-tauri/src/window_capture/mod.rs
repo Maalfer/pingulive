@@ -156,7 +156,37 @@ pub async fn start_capture(
             if kind == CaptureKind::Window {
                 return start_sck_capture(req, fps_limit, on_frame, on_ended);
             }
-            return start_sck_display_capture(req, fps_limit, on_frame, on_ended);
+            // Keep a fallback callback in case ScreenCaptureKit fails before the worker starts.
+            let on_ended = Arc::new(std::sync::Mutex::new(Some(on_ended)));
+            let on_ended_for_sck: EndedCallback = {
+                let on_ended = Arc::clone(&on_ended);
+                Box::new(move || {
+                    if let Ok(mut guard) = on_ended.lock() {
+                        if let Some(cb) = guard.take() { cb(); }
+                    }
+                })
+            };
+            match start_sck_display_capture(
+                req.clone(),
+                Arc::clone(&fps_limit),
+                Arc::clone(&on_frame),
+                on_ended_for_sck,
+            ) {
+                Ok(handle) => return Ok(handle),
+                Err(err) => {
+                    tracing::warn!(
+                        "Captura de pantalla vía ScreenCaptureKit falló ({err:#}); probando ffmpeg/avfoundation"
+                    );
+                    let on_ended_retry: EndedCallback = Box::new(move || {
+                        if let Ok(mut guard) = on_ended.lock() {
+                            if let Some(cb) = guard.take() {
+                                cb();
+                            }
+                        }
+                    });
+                    return start_ffmpeg_capture(req, kind, fps_limit, on_frame, on_ended_retry);
+                }
+            }
         }
         #[cfg(target_os = "windows")]
         start_ffmpeg_capture(req, kind, fps_limit, on_frame, on_ended)
@@ -256,7 +286,7 @@ fn start_sck_display_capture(
     })
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn start_ffmpeg_capture(
     req: CaptureRequest,
     kind: CaptureKind,
@@ -269,9 +299,13 @@ fn start_ffmpeg_capture(
         .clone()
         .filter(|p| !p.trim().is_empty())
         .unwrap_or_else(|| "ffmpeg".to_string());
+    let ffmpeg_path = crate::paths::resolve_ffmpeg(&ffmpeg_path);
     let fps = fps_limit.load(Ordering::Relaxed).clamp(1, 60);
 
-    let (input_args, width, height) = build_capture_args(&ffmpeg_path, &req, kind, fps)?;
+    #[cfg(target_os = "windows")]
+    let (input_args, width, height) = build_capture_args_windows(&ffmpeg_path, &req, kind, fps)?;
+    #[cfg(target_os = "macos")]
+    let (input_args, width, height) = build_capture_args_macos(&ffmpeg_path, &req, kind, fps)?;
 
     let cancelled = Arc::new(AtomicBool::new(false));
     let worker = ffmpeg::spawn(
@@ -294,7 +328,7 @@ fn start_ffmpeg_capture(
 }
 
 #[cfg(target_os = "windows")]
-fn build_capture_args(
+fn build_capture_args_windows(
     ffmpeg_path: &str,
     req: &CaptureRequest,
     kind: CaptureKind,
@@ -347,6 +381,125 @@ fn build_capture_args(
     }
 }
 
+
+#[cfg(target_os = "macos")]
+pub(crate) fn preferred_avfoundation_pixel_format(ffmpeg_path: &str, screen_index: &str) -> Option<String> {
+    // Probe briefly to discover supported pixel formats for this screen device.
+    let output = std::process::Command::new(ffmpeg_path)
+        .args([
+            "-hide_banner",
+            "-f", "avfoundation",
+            "-framerate", "30",
+            "-i", &format!("{screen_index}:none"),
+            "-t", "0.1",
+            "-f", "null",
+            "-",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .ok()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut supported: Vec<String> = Vec::new();
+    let mut in_list = false;
+    for line in stderr.lines() {
+        let line = line.trim();
+        if line.contains("Supported pixel formats:") {
+            in_list = true;
+            continue;
+        }
+        if in_list {
+            // lines look like "[avfoundation @ ...]   uyvy422" or "  uyvy422"
+            if let Some(tok) = line.split_whitespace().last() {
+                let tok = tok.trim().to_string();
+                if tok.is_empty() || tok.contains('[') || tok.contains(':') {
+                    // stop when format list ends
+                    if !supported.is_empty() { break; }
+                    continue;
+                }
+                // keep plausible pixel format tokens
+                if tok.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                    supported.push(tok);
+                }
+            }
+        }
+    }
+    // Prefer formats ffmpeg can convert easily to rgba downstream.
+    for pref in ["nv12", "0rgb", "bgr0", "uyvy422", "yuyv422"] {
+        if supported.iter().any(|s| s == pref) {
+            return Some(pref.to_string());
+        }
+    }
+    supported.into_iter().next().or_else(|| Some("nv12".to_string()))
+}
+
+#[cfg(target_os = "macos")]
+fn build_capture_args_macos(
+    ffmpeg_path: &str,
+    req: &CaptureRequest,
+    kind: CaptureKind,
+    fps: u32,
+) -> Result<(Vec<String>, u32, u32)> {
+    match kind {
+        CaptureKind::Monitor => {
+            // Prefer the "Capture screen N" AVFoundation video device.
+            let screen_index = crate::macos_avfoundation::list_devices(ffmpeg_path)
+                .ok()
+                .and_then(|out| {
+                    let devices = crate::macos_avfoundation::parse_video_devices(&out);
+                    // If a specific display was requested, try to map by order.
+                    if let Some(requested) = req.device.as_deref().and_then(|d| d.trim().parse::<u32>().ok()) {
+                        // If requested looks like an AVFoundation index, use it directly.
+                        if devices.iter().any(|(idx, _)| *idx == requested) {
+                            return Some(requested.to_string());
+                        }
+                        // Otherwise map display ordinal (SCK display id not usable here) -> Capture screen N.
+                        let displays = sck::list_displays();
+                        if let Some(pos) = displays.iter().position(|d| d.id == requested) {
+                            let needle = format!("Capture screen {pos}");
+                            if let Some((idx, _)) = devices.iter().find(|(_, name)| name.contains(&needle)) {
+                                return Some(idx.to_string());
+                            }
+                        }
+                    }
+                    devices
+                        .into_iter()
+                        .find(|(_, name)| name.starts_with("Capture screen"))
+                        .map(|(idx, _)| idx.to_string())
+                })
+                .unwrap_or_else(|| "1".to_string());
+
+            let (w, h) = req.output_size;
+            let (ow, oh) = ffmpeg::capped_even_dims(w.max(2), h.max(2), 3840, 2160);
+            // avfoundation screen capture commonly rejects default yuv420p; pick a supported pixel format.
+            let pixel_format = preferred_avfoundation_pixel_format(ffmpeg_path, &screen_index)
+                .unwrap_or_else(|| "nv12".to_string());
+            let mut args: Vec<String> = vec![
+                "-f".into(),
+                "avfoundation".into(),
+                "-pixel_format".into(),
+                pixel_format,
+                "-capture_cursor".into(),
+                "1".into(),
+                "-capture_mouse_clicks".into(),
+                "1".into(),
+                "-framerate".into(),
+                fps.to_string(),
+            ];
+            args.extend([
+                "-i".into(),
+                format!("{screen_index}:none"),
+                "-vf".into(),
+                format!("scale={ow}:{oh}"),
+            ]);
+            Ok((args, ow, oh))
+        }
+        CaptureKind::Window => Err(anyhow!(
+            "La captura de ventana en macOS usa ScreenCaptureKit; usa la lista de ventanas"
+        )),
+    }
+}
 /// Information for the window picker UI.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct WindowPickerInfo {

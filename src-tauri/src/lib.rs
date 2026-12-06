@@ -6,6 +6,7 @@ mod config;
 mod ffmpeg_proc;
 #[cfg(any(target_os = "macos", test))]
 mod macos_avfoundation;
+mod paths;
 mod preview;
 mod recording;
 mod stream;
